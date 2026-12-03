@@ -60,6 +60,33 @@ BEGIN
         END IF;
     END IF;
 
+    -- Verify anon role cannot read or insert protected tables if anon role exists
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        EXECUTE 'SET LOCAL ROLE anon';
+        BEGIN
+            PERFORM 1 FROM public.audit_logs LIMIT 1;
+            IF FOUND THEN
+                RAISE EXCEPTION 'RLS violation: anon accessed public.audit_logs';
+            END IF;
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                NULL;
+        END;
+        BEGIN
+            INSERT INTO public.emission_records (
+                transport_mode, pollutant, emission_value, emission_unit,
+                provenance_class, methodology_version, reporting_period, source_dataset
+            ) VALUES (
+                'road', 'CO2', 1.0, 'g', 'ESTIMATED', 'v1.0-2026', '2026-Q1', 'synthetic'
+            );
+            RAISE EXCEPTION 'RLS violation: anon inserted into public.emission_records';
+        EXCEPTION
+            WHEN insufficient_privilege THEN
+                NULL;
+        END;
+        RESET ROLE;
+    END IF;
+
     -- Verify PostGIS geospatial query execution against seeded anchor
     IF (SELECT COUNT(*) FROM public.spatial_corridor_anchors WHERE synthetic = true) < 1 THEN
         RAISE EXCEPTION 'Expected seeded synthetic spatial_corridor_anchors rows';

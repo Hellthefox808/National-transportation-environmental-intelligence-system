@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.core.config import Settings
+from app.core.security import redact_sensitive_text
 from app.db.mongo import ALLOWED_COLLECTIONS, MongoMetadataClient
 from app.db.supabase_client import SupabaseIntegration
 from app.main import app
@@ -49,12 +50,31 @@ def test_config_enforces_tls_for_supabase_and_mongodb_in_production():
 
     prod_ok = Settings(
         ENVIRONMENT="production",
-        DATABASE_URL="postgresql://localhost/nteis",
+        DATABASE_URL="postgresql://nteis:secret@db.example.supabase.co:5432/nteis?sslmode=require",
         SECRET_KEY=valid_secret,
         SUPABASE_URL="https://example.supabase.co",
         MONGODB_URI="mongodb+srv://cluster0.example.mongodb.net/nteis_metadata",
     )
     assert prod_ok.normalized_env == "production"
+
+    with pytest.raises(ValueError):
+        Settings(
+            ENVIRONMENT="production",
+            DATABASE_URL="postgresql://nteis:secret@db.example.supabase.co:5432/nteis",
+            SECRET_KEY=valid_secret,
+        )
+
+
+def test_sensitive_log_redaction():
+    raw = (
+        "postgres://nteis:supersecret@db.host:5432/nteis "
+        "Authorization: Bearer tok_12345.abcde key=sbp_abcdefgh123456"
+    )
+    cleaned = redact_sensitive_text(raw)
+    assert "supersecret" not in cleaned
+    assert "tok_12345.abcde" not in cleaned
+    assert "abcdefgh123456" not in cleaned
+    assert "[REDACTED]" in cleaned
 
 
 def test_mongo_collection_boundary_and_disabled_behavior():
