@@ -60,6 +60,17 @@ class Settings(BaseSettings):
                     "SECRET_KEY must be >= 32 chars and non-default in staging/production."
                 )
 
+            db_url_lower = self.DATABASE_URL.strip().lower()
+            is_local_db = "localhost" in db_url_lower or "127.0.0.1" in db_url_lower
+            if db_url_lower.startswith("postgres") and not is_local_db:
+                if not any(
+                    opt in db_url_lower
+                    for opt in ("sslmode=require", "sslmode=verify-full", "ssl=true")
+                ):
+                    raise ValueError(
+                        "Remote DATABASE_URL must enforce SSL (sslmode=require) in prod."
+                    )
+
         if self.SUPABASE_URL:
             url = self.SUPABASE_URL.strip()
             if self.normalized_env in {"staging", "production"} and not url.startswith("https://"):
