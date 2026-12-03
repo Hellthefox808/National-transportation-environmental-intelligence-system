@@ -1,0 +1,248 @@
+/* ==========================================================================
+   APPLE-INSPIRED GLASSMORPHISM & SPATIAL MATERIAL ENGINE
+   5-Tier Material Hierarchy + Directional Lighting + Non-Backdrop Fallbacks
+   ========================================================================== */
+
+:root {
+  /* Motion Tokens */
+  --motion-instant: 100ms;
+  --motion-micro: 160ms;
+  --motion-standard: 220ms;
+  --motion-smooth: 320ms;
+  --motion-spatial: 450ms;
+  --motion-cinematic: 650ms;
+
+  --ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-decelerate: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-accelerate: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-spatial: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.36, 0.64, 1);
+
+  /* Light Spatial Palette */
+  --spatial-bg: #f4f4f1;
+  --spatial-bg-elevated: #fafaf8;
+  --spatial-ink: #121519;
+  --spatial-ink-secondary: #434b54;
+  --spatial-ink-muted: #5d6671;
+  --spatial-accent: #0f766e;
+  --spatial-accent-strong: #0d5e58;
+  --spatial-accent-soft: rgba(15, 118, 110, 0.1);
+  --spatial-border-subtle: rgba(18, 21, 25, 0.08);
+
+  /* Material 01 — Ambient Glass */
+  --mat-ambient-bg: rgba(255, 255, 255, 0.52);
+  --mat-ambient-border: rgba(255, 255, 255, 0.65);
+  --mat-ambient-shadow: 0 4px 18px -4px rgba(15, 23, 42, 0.06);
+  --mat-ambient-rim: inset 0 1px 0 0 rgba(255, 255, 255, 0.82);
+
+  /* Material 02 — Frosted Glass */
+  --mat-frosted-bg: rgba(255, 255, 255, 0.72);
+  --mat-frosted-border: rgba(255, 255, 255, 0.78);
+  --mat-frosted-shadow:
+    0 12px 34px -10px rgba(15, 23, 42, 0.09),
+    0 2px 8px -2px rgba(15, 23, 42, 0.04);
+  --mat-frosted-rim:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.92),
+    inset 0 0 0 1px rgba(15, 23, 42, 0.04);
+
+  /* Material 03 — Crystal Glass */
+  --mat-crystal-bg: rgba(255, 255, 255, 0.82);
+  --mat-crystal-border: rgba(255, 255, 255, 0.94);
+  --mat-crystal-shadow:
+    0 20px 50px -14px rgba(15, 23, 42, 0.14),
+    0 4px 14px -4px rgba(15, 23, 42, 0.06);
+  --mat-crystal-rim:
+    inset 0 1.5px 0 0 rgba(255, 255, 255, 1),
+    inset 0 -1px 0 0 rgba(15, 23, 42, 0.05);
+
+  /* Material 04 — Dark Spatial Glass */
+  --mat-dark-bg: rgba(18, 22, 29, 0.82);
+  --mat-dark-border: rgba(255, 255, 255, 0.13);
+  --mat-dark-shadow:
+    0 22px 48px -12px rgba(0, 0, 0, 0.45),
+    0 4px 16px -4px rgba(0, 0, 0, 0.3);
+  --mat-dark-rim:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.18),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+
+  /* Material 05 — Solid Surface */
+  --mat-solid-bg: #ffffff;
+  --mat-solid-border: rgba(18, 21, 25, 0.1);
+  --mat-solid-shadow: 0 4px 16px -4px rgba(15, 23, 42, 0.07);
+}
+
+[data-theme="dark"] {
+  --spatial-bg: #0c0e12;
+  --spatial-bg-elevated: #141820;
+  --spatial-ink: #f2f4f7;
+  --spatial-ink-secondary: #b7c0cb;
+  --spatial-ink-muted: #8a94a2;
+  --spatial-accent: #2dd4bf;
+  --spatial-accent-strong: #14b8a6;
+  --spatial-accent-soft: rgba(45, 212, 191, 0.12);
+  --spatial-border-subtle: rgba(255, 255, 255, 0.09);
+
+  --mat-ambient-bg: rgba(24, 29, 38, 0.56);
+  --mat-ambient-border: rgba(255, 255, 255, 0.1);
+  --mat-ambient-shadow: 0 6px 20px -4px rgba(0, 0, 0, 0.4);
+  --mat-ambient-rim: inset 0 1px 0 0 rgba(255, 255, 255, 0.12);
+
+  --mat-frosted-bg: rgba(22, 27, 35, 0.72);
+  --mat-frosted-border: rgba(255, 255, 255, 0.12);
+  --mat-frosted-shadow:
+    0 16px 40px -12px rgba(0, 0, 0, 0.55),
+    0 2px 10px -2px rgba(0, 0, 0, 0.32);
+  --mat-frosted-rim:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.15),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+
+  --mat-crystal-bg: rgba(27, 33, 43, 0.84);
+  --mat-crystal-border: rgba(255, 255, 255, 0.2);
+  --mat-crystal-shadow:
+    0 24px 56px -14px rgba(0, 0, 0, 0.65),
+    0 6px 18px -4px rgba(0, 0, 0, 0.42);
+  --mat-crystal-rim:
+    inset 0 1.5px 0 0 rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 0 rgba(0, 0, 0, 0.4);
+
+  --mat-solid-bg: #161b23;
+  --mat-solid-border: rgba(255, 255, 255, 0.12);
+  --mat-solid-shadow: 0 8px 24px -6px rgba(0, 0, 0, 0.5);
+}
+
+/* Material 01 — Ambient Glass */
+.material-ambient {
+  background: var(--mat-ambient-bg);
+  border: 1px solid var(--mat-ambient-border);
+  box-shadow: var(--mat-ambient-shadow), var(--mat-ambient-rim);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+}
+
+/* Material 02 — Frosted Glass */
+.material-frosted {
+  background: var(--mat-frosted-bg);
+  border: 1px solid var(--mat-frosted-border);
+  box-shadow: var(--mat-frosted-shadow), var(--mat-frosted-rim);
+  backdrop-filter: blur(20px) saturate(175%);
+  -webkit-backdrop-filter: blur(20px) saturate(175%);
+}
+
+/* Material 03 — Crystal Glass */
+.material-crystal {
+  background: var(--mat-crystal-bg);
+  border: 1px solid var(--mat-crystal-border);
+  box-shadow: var(--mat-crystal-shadow), var(--mat-crystal-rim);
+  backdrop-filter: blur(28px) saturate(195%);
+  -webkit-backdrop-filter: blur(28px) saturate(195%);
+}
+
+/* Material 04 — Dark Spatial Glass */
+.material-dark-spatial {
+  background: var(--mat-dark-bg);
+  color: #f2f4f7;
+  border: 1px solid var(--mat-dark-border);
+  box-shadow: var(--mat-dark-shadow), var(--mat-dark-rim);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+}
+
+/* Material 05 — Solid Surface */
+.material-solid {
+  background: var(--mat-solid-bg);
+  border: 1px solid var(--mat-solid-border);
+  box-shadow: var(--mat-solid-shadow);
+}
+
+/* Fallback for browsers without backdrop-filter */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .material-ambient,
+  .material-frosted,
+  .material-crystal {
+    background: var(--mat-solid-bg);
+    border-color: var(--mat-solid-border);
+  }
+  .material-dark-spatial {
+    background: #12161d;
+  }
+}
+
+/* Mobile performance optimization: lighter blur on constrained viewports */
+@media (max-width: 768px) {
+  .material-frosted {
+    backdrop-filter: blur(12px) saturate(145%);
+    -webkit-backdrop-filter: blur(12px) saturate(145%);
+  }
+  .material-crystal {
+    backdrop-filter: blur(16px) saturate(160%);
+    -webkit-backdrop-filter: blur(16px) saturate(160%);
+  }
+}
+
+/* Directional specular reflection overlay */
+.spatial-sheen {
+  position: relative;
+  overflow: hidden;
+}
+
+.spatial-sheen::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    420px circle at var(--pointer-x, 50%) var(--pointer-y, 0%),
+    rgba(255, 255, 255, 0.24),
+    transparent 60%
+  );
+  opacity: 0;
+  transition: opacity var(--motion-smooth) var(--ease-standard);
+}
+
+[data-theme="dark"] .spatial-sheen::before {
+  background: radial-gradient(
+    420px circle at var(--pointer-x, 50%) var(--pointer-y, 0%),
+    rgba(255, 255, 255, 0.08),
+    transparent 60%
+  );
+}
+
+.spatial-sheen:hover::before {
+  opacity: 1;
+}
+
+/* Motion entrance sequence */
+@keyframes spatial-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-spatial-enter {
+  animation: spatial-enter var(--motion-spatial) var(--ease-spatial) both;
+}
+
+/* Reduced-motion enforcement (OS or user setting) */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+[data-motion="reduced"] *,
+[data-motion="reduced"] *::before,
+[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}

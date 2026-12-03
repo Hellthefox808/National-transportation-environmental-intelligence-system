@@ -1,0 +1,70 @@
+name: Continuous Delivery
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Immutable image tag (e.g. sha-<commit>) promoted from Container Build & Publish"
+        required: true
+      environment:
+        description: "Target deployment environment"
+        required: true
+        default: "staging"
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-${{ github.event.inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate required cloud OIDC configuration
+        run: |
+          if [ -z "${{ secrets.AWS_DEPLOY_ROLE_ARN }}" ]; then
+            echo "AWS_DEPLOY_ROLE_ARN secret is not configured for environment ${{ github.event.inputs.environment }}."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.7.0"
+
+      - name: Apply immutable image release via Terraform
+        working-directory: nteis-app/infra/terraform
+        run: |
+          terraform init -input=false
+          terraform plan -input=false \
+            -var-file="environments/${{ github.event.inputs.environment == 'production' && 'prod' || 'staging' }}.tfvars" \
+            -var="backend_image=${{ vars.ECR_REGISTRY }}/nteis-${{ github.event.inputs.environment == 'production' && 'prod' || 'staging' }}-backend:${{ github.event.inputs.image_tag }}" \
+            -var="frontend_image=${{ vars.ECR_REGISTRY }}/nteis-${{ github.event.inputs.environment == 'production' && 'prod' || 'staging' }}-frontend:${{ github.event.inputs.image_tag }}" \
+            -out=release.tfplan
+          terraform apply -input=false -auto-approve release.tfplan
+
+      - name: Wait for ECS services stability and run health smoke test
+        run: |
+          ENV_SHORT="${{ github.event.inputs.environment == 'production' && 'prod' || 'staging' }}"
+          aws ecs wait services-stable \
+            --cluster "nteis-${ENV_SHORT}-cluster" \
+            --services "nteis-${ENV_SHORT}-backend" "nteis-${ENV_SHORT}-frontend"
+          if [ -n "${{ vars.SERVICE_HEALTH_URL }}" ]; then
+            curl -sf "${{ vars.SERVICE_HEALTH_URL }}/api/v1/health"
+          fi

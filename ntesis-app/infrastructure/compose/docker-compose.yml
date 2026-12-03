@@ -1,0 +1,131 @@
+# NTEIS Docker Compose — Full Stack with Observability
+version: "3.8"
+
+services:
+  # ---------------------------------------------------------------------------
+  # Database
+  # ---------------------------------------------------------------------------
+  db:
+    image: postgis/postgis:15-3.3
+    container_name: nteis-db
+    environment:
+      POSTGRES_DB: nteis
+      POSTGRES_USER: nteis
+      POSTGRES_PASSWORD: nteis_dev_only_change_in_production
+    ports:
+      - "5432:5432"
+    volumes:
+      - nteis-db-data:/var/lib/postgresql/data
+      - ./infrastructure/compose/init-db:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nteis -d nteis"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - nteis-internal
+
+  # ---------------------------------------------------------------------------
+  # Backend API
+  # ---------------------------------------------------------------------------
+  backend:
+    build:
+      context: ..
+      dockerfile: infrastructure/docker/backend.Dockerfile
+    container_name: nteis-backend
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql+psycopg://nteis:nteis_dev_only_change_in_production@db:5432/nteis
+      - ENVIRONMENT=development
+      - LOG_LEVEL=debug
+      - SECRET_KEY=dev-only-change-in-production
+      - ACCESS_TOKEN_EXPIRE_MINUTES=30
+      - OTEL_SERVICE_NAME=nteis-backend
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - nteis-internal
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Frontend
+  # ---------------------------------------------------------------------------
+  frontend:
+    build:
+      context: ..
+      dockerfile: infrastructure/docker/frontend.Dockerfile
+    container_name: nteis-frontend
+    depends_on:
+      - backend
+    ports:
+      - "3000:80"
+    networks:
+      - nteis-internal
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Observability: OpenTelemetry Collector
+  # ---------------------------------------------------------------------------
+  otel-collector:
+    image: otel/opentelemetry-collector:0.102.0
+    container_name: nteis-otel-collector
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    volumes:
+      - ./infrastructure/monitoring/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
+    ports:
+      - "4318:4318"
+      - "4317:4317"
+    networks:
+      - nteis-internal
+
+  # ---------------------------------------------------------------------------
+  # Observability: Prometheus
+  # ---------------------------------------------------------------------------
+  prometheus:
+    image: prom/prometheus:v2.53.0
+    container_name: nteis-prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    volumes:
+      - ./infrastructure/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - nteis-prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - nteis-internal
+
+  # ---------------------------------------------------------------------------
+  # Observability: Grafana
+  # ---------------------------------------------------------------------------
+  grafana:
+    image: grafana/grafana:10.2.0
+    container_name: nteis-grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin_dev_change_in_production
+    volumes:
+      - nteis-grafana-data:/var/lib/grafana
+    ports:
+      - "3001:3000"
+    networks:
+      - nteis-internal
+    depends_on:
+      - prometheus
+
+volumes:
+  nteis-db-data:
+  nteis-prometheus-data:
+  nteis-grafana-data:
+
+networks:
+  nteis-internal:
+    driver: bridge

@@ -1,0 +1,35 @@
+# CODEOWNERS
+
+# Repository owners
+*       @nteis/architecture-team
+
+# Backend services
+/services/          @nteis/backend-team
+/backend/           @nteis/backend-team
+
+# Frontend applications
+/apps/              @nteis/frontend-team
+/frontend/          @nteis/frontend-team
+
+# Shared packages
+/packages/          @nteis/core-team
+
+# Data engineering
+/data/              @nteis/data-team
+/pipelines/         @nteis/data-team
+
+# AI and RAG
+/ai/                @nteis/ai-team
+
+# Infrastructure and DevOps
+/infrastructure/    @nteis/infra-team
+.github/workflows/  @nteis/infra-team
+
+# Tests
+/tests/             @nteis/qa-team
+
+# Documentation
+/documentation/     @nteis/docs-team
+
+# Configuration
+.github/            @nteis/infra-team

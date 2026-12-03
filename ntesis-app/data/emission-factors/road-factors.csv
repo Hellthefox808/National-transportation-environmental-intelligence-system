@@ -1,0 +1,58 @@
+transport_mode,vehicle_category,fuel_category,pollutant,value,unit,methodology_version,source,effective_from,effective_to,is_active,emission_factor_version
+road,passenger car,petrol,CO2,120.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,petrol,NOx,0.05,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,petrol,PM,0.01,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,diesel,CO2,115.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,diesel,NOx,0.12,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,diesel,PM,0.02,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,CNG,CO2,105.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,CNG,NOx,0.06,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,CNG,PM,0.005,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,electric,CO2,0.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,electric,NOx,0.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,electric,PM,0.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,hybrid,CO2,90.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,hybrid,NOx,0.04,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,hybrid,PM,0.008,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,petrol,CO2,55.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,petrol,NOx,0.02,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,petrol,PM,0.005,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,diesel,CO2,60.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,diesel,NOx,0.03,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,diesel,PM,0.008,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,electric,CO2,0.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,electric,NOx,0.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,electric,PM,0.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,three-wheeler,petrol,CO2,65.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,three-wheeler,petrol,NOx,0.03,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,three-wheeler,petrol,PM,0.006,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,three-wheeler,diesel,CO2,62.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,three-wheeler,diesel,NOx,0.05,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,three-wheeler,diesel,PM,0.008,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,three-wheeler,CNG,CO2,60.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,three-wheeler,CNG,NOx,0.02,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,three-wheeler,CNG,PM,0.004,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,diesel,CO2,850.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,diesel,NOx,3.5,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,diesel,PM,0.15,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,CNG,CO2,820.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,CNG,NOx,0.5,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,CNG,PM,0.02,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,petrol,CO2,900.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,petrol,NOx,0.6,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,petrol,PM,0.05,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,electric,CO2,0.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,electric,NOx,0.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,electric,PM,0.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,light commercial vehicle,diesel,CO2,220.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,light commercial vehicle,diesel,NOx,0.4,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,light commercial vehicle,diesel,PM,0.03,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,light commercial vehicle,petrol,CO2,160.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,light commercial vehicle,petrol,NOx,0.08,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,light commercial vehicle,petrol,PM,0.015,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,light commercial vehicle,CNG,CO2,180.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,light commercial vehicle,CNG,NOx,0.07,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,light commercial vehicle,CNG,PM,0.008,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,heavy commercial vehicle,diesel,CO2,650.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,heavy commercial vehicle,diesel,NOx,2.8,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,heavy commercial vehicle,diesel,PM,0.12,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026

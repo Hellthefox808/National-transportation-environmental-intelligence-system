@@ -1,0 +1,39 @@
+# OpenTelemetry Collector Configuration
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  batch:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 500
+    spike_limit_mib: 100
+  resource:
+    attributes:
+      - key: service.namespace
+        value: nteis
+        action: upsert
+
+exporters:
+  logging:
+    loglevel: debug
+  otlphttp:
+    endpoint: http://prometheus:9090
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [logging, otlphttp]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, resource, batch]
+      exporters: [logging, otlphttp]

@@ -1,0 +1,38 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get version from tag
+        id: version
+        run: echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: "NTEIS v${{ steps.version.outputs.version }}"
+          body: |
+            # NTEIS v${{ steps.version.outputs.version }}
+
+            ## Changes
+            See commit history for details.
+
+            ## Artifacts
+            - Backend container: ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+            - Frontend container: ghcr.io/${{ github.repository }}:${{ github.ref_name }}
+
+            ## Security
+            SBOM and provenance attached to container images.
+
+            ## Deployment
+            Requires institutional approval before production deployment.
+          generate_release_notes: true

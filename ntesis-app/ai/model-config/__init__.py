@@ -1,0 +1,1 @@
+"""NTEIS AI model configuration."""

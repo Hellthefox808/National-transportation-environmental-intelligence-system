@@ -1,0 +1,9 @@
+transport_mode,vehicle_category,fuel_category,pollutant,value,unit,methodology_version,source,effective_from,effective_to,is_active,emission_factor_version
+maritime,,coastal,CO2,12.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+maritime,,coastal,SOx,0.05,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+maritime,,coastal,NOx,0.15,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+maritime,,coastal,PM,0.01,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+maritime,,international,CO2,14.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+maritime,,international,SOx,0.06,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+maritime,,international,NOx,0.18,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+maritime,,international,PM,0.012,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026

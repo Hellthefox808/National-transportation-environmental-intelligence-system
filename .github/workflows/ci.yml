@@ -1,0 +1,182 @@
+name: Enterprise CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: nteis-app/backend/requirements.txt
+
+      - name: Install backend dependencies
+        run: |
+          cd nteis-app/backend
+          pip install -r requirements.txt
+          pip install flake8 black mypy pytest pytest-asyncio httpx
+
+      - name: Verify dependency integrity
+        run: pip check
+
+      - name: Lint and format check
+        run: |
+          cd nteis-app/backend
+          flake8 app/ tests/ --max-line-length=100 --extend-ignore=E203,W503
+
+      - name: Type check
+        run: |
+          cd nteis-app/backend
+          mypy app/ --ignore-missing-imports
+
+      - name: Run application smoke, verification, and full API/integration tests
+        run: |
+          cd nteis-app/backend
+          python -m tests.test_smoke
+          python -m tests.test_verification
+          python -m pytest tests/ -v -p no:cacheprovider
+
+      - name: Run platform scientific, data-quality, and security test suites
+        run: |
+          cd ntesis-app
+          python -m pytest backend/tests/ -q -o addopts="" -p no:cacheprovider -W default
+          python -m pytest tests/ -q -o addopts="" -p no:cacheprovider -W default
+
+  frontend-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: nteis-app/frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: cd nteis-app/frontend && npm ci
+
+      - name: Type check
+        run: cd nteis-app/frontend && npm run typecheck
+
+      - name: Lint
+        run: cd nteis-app/frontend && npm run lint
+
+      - name: Production build
+        env:
+          NEXT_PUBLIC_API_URL: /api/v1
+        run: cd nteis-app/frontend && npm run build
+
+  database-validation:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:15-3.3
+        env:
+          POSTGRES_DB: nteis
+          POSTGRES_USER: nteis
+          POSTGRES_PASSWORD: nteis_ci_ephemeral_password
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U nteis -d nteis"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: nteis-app/backend/requirements.txt
+
+      - name: Install database dependencies
+        run: |
+          cd nteis-app/backend
+          pip install -r requirements.txt psycopg[binary]
+
+      - name: Run Alembic and Supabase SQL migrations and verify schema
+        env:
+          DATABASE_URL: postgresql+psycopg://nteis:nteis_ci_ephemeral_password@localhost:5432/nteis
+        run: |
+          cd nteis-app/backend
+          alembic upgrade head
+          python -c "
+          import os, sqlalchemy as sa
+          from pathlib import Path
+          engine = sa.create_engine(os.environ['DATABASE_URL'])
+          tables = set(sa.inspect(engine).get_table_names())
+          for t in ('emission_factors', 'emission_records', 'audit_logs', 'alembic_version'):
+              assert t in tables, f'Missing table: {t}'
+          sql_files = sorted(Path('../../supabase/migrations').glob('*.sql'))
+          assert sql_files, 'Expected Supabase SQL migrations'
+          with engine.begin() as conn:
+              for sql_file in sql_files:
+                  conn.exec_driver_sql(sql_file.read_text(encoding='utf-8'))
+          print('Schema & Supabase migration verification passed:', sorted(tables))
+          "
+
+  data-quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Validate reference emission factors and JSON schemas
+        run: |
+          python -c "
+          import csv, json
+          from pathlib import Path
+          for mode in ('road', 'aviation', 'maritime'):
+              csv_path = Path(f'ntesis-app/data/emission-factors/{mode}-factors.csv')
+              schema_path = Path(f'ntesis-app/data/schemas/{mode}-schema.json')
+              assert csv_path.exists(), f'Missing {csv_path}'
+              assert schema_path.exists(), f'Missing {schema_path}'
+              with schema_path.open(encoding='utf-8') as sf:
+                  json.load(sf)
+              with csv_path.open(newline='', encoding='utf-8') as cf:
+                  rows = list(csv.DictReader(cf))
+                  assert len(rows) > 0, f'Empty factor file: {csv_path}'
+          print('Data contracts and emission factors validated')
+          "
+
+  iac-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~1.7.0"
+
+      - name: Terraform format and validate
+        working-directory: nteis-app/infra/terraform
+        run: |
+          terraform fmt -check -recursive
+          terraform init -backend=false
+          terraform validate

@@ -1,0 +1,76 @@
+@import "../styles/materials.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body {
+  padding: 0;
+  margin: 0;
+  background-color: var(--spatial-bg);
+  color: var(--spatial-ink);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* Focus visibility for WCAG 2.2 AA keyboard navigation */
+:focus-visible {
+  outline: 2px solid var(--spatial-accent);
+  outline-offset: 2px;
+}
+
+/* Numeric alignment for emissions telemetry and tables */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Legacy class compatibility mapped to Spatial Materials */
+.glass {
+  background: var(--mat-ambient-bg);
+  border: 1px solid var(--mat-ambient-border);
+  box-shadow: var(--mat-ambient-shadow), var(--mat-ambient-rim);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+}
+
+.glass-panel {
+  background: var(--mat-frosted-bg);
+  border: 1px solid var(--mat-frosted-border);
+  box-shadow: var(--mat-frosted-shadow), var(--mat-frosted-rim);
+  backdrop-filter: blur(20px) saturate(175%);
+  -webkit-backdrop-filter: blur(20px) saturate(175%);
+}
+
+.glass-text {
+  color: inherit;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.44);
+}

@@ -1,0 +1,17 @@
+{
+  "name": "@ntesis/ui",
+  "version": "0.1.0",
+  "private": true,
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "exports": {
+    ".": {
+      "types": "./index.ts",
+      "default": "./index.ts"
+    }
+  },
+  "peerDependencies": {
+    "react": "^18.2.0",
+    "lucide-react": "^0.4.0"
+  }
+}

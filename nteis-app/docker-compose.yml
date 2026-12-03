@@ -1,0 +1,56 @@
+services:
+  db:
+    image: postgis/postgis:15-3.3
+    container_name: nteis-db
+    environment:
+      POSTGRES_DB: nteis
+      POSTGRES_USER: nteis
+      POSTGRES_PASSWORD: nteis_dev_only_change_in_production
+    ports:
+      - "5432:5432"
+    volumes:
+      - nteis-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nteis -d nteis"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build: ./backend
+    container_name: nteis-backend
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql+psycopg://nteis:nteis_dev_only_change_in_production@db:5432/nteis
+      - ENVIRONMENT=development
+      - LOG_LEVEL=info
+      - SECRET_KEY=dev-only-change-in-production
+      - ACCESS_TOKEN_EXPIRE_MINUTES=30
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    build: ./frontend
+    container_name: nteis-frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      - BACKEND_INTERNAL_URL=http://backend:8000
+      - NEXT_PUBLIC_API_URL=/api/v1
+    command: npm run dev
+
+volumes:
+  nteis-db-data:

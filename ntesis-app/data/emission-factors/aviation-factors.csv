@@ -1,0 +1,9 @@
+transport_mode,vehicle_category,fuel_category,pollutant,value,unit,methodology_version,source,effective_from,effective_to,is_active,emission_factor_version
+aviation,,domestic,CO2,90.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+aviation,,domestic,NOx,0.25,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+aviation,,domestic,HC,0.01,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+aviation,,domestic,CO,0.02,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+aviation,,international,CO2,95.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+aviation,,international,NOx,0.28,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+aviation,,international,HC,0.012,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+aviation,,international,CO,0.022,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
