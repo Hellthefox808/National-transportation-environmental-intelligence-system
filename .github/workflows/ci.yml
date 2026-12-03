@@ -133,7 +133,12 @@ jobs:
           with engine.begin() as conn:
               for sql_file in sql_files:
                   conn.exec_driver_sql(sql_file.read_text(encoding='utf-8'))
-          print('Schema & Supabase migration verification passed:', sorted(tables))
+          for aux_sql in ('../../supabase/seed.sql', '../../supabase/tests/rls_policy_test.sql'):
+              p = Path(aux_sql)
+              assert p.exists(), f'Missing {aux_sql}'
+              with engine.begin() as conn:
+                  conn.exec_driver_sql(p.read_text(encoding='utf-8'))
+          print('Schema, seed & Supabase RLS test verification passed:', sorted(tables))
           "
 
   data-quality:

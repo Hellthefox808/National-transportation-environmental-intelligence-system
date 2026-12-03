@@ -1,6 +1,7 @@
 """Security utilities — authentication, tokens, password hashing."""
 
 from datetime import datetime, timedelta, timezone
+import re
 from typing import Any, Dict, Optional, Union
 import uuid
 
@@ -67,3 +68,17 @@ def decode_token(token: str) -> Optional[Dict[str, Any]]:
         return payload
     except JWTError:
         return None
+
+
+_URI_CREDENTIAL_RE = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:\s/@]+:)([^@\s/]+)(@)")
+_BEARER_TOKEN_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._-]+", re.IGNORECASE)
+_SECRET_PREFIX_RE = re.compile(r"\b(sbp_|sb_secret_|ghp_|AKIA)[A-Za-z0-9_-]{8,}\b")
+
+
+def redact_sensitive_text(value: str) -> str:
+    """Redact URI passwords, Bearer tokens, and API key prefixes before logging."""
+    if not value:
+        return value
+    masked = _URI_CREDENTIAL_RE.sub(r"\1[REDACTED]\3", value)
+    masked = _BEARER_TOKEN_RE.sub(r"\1[REDACTED]", masked)
+    return _SECRET_PREFIX_RE.sub(r"\1[REDACTED]", masked)
