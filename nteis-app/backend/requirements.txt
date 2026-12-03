@@ -1,7 +1,7 @@
 # NTEIS Backend Python Dependencies
 # v0.1 Prototype - Synthetic Data Only
 
-fastapi==0.110.0
+fastapi==0.165.0
 uvicorn[standard]==0.27.0
 pydantic==2.5.0
 pydantic-settings==2.1.0
