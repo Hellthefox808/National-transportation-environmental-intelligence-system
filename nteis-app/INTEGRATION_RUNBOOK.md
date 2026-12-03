@@ -1,49 +1,75 @@
-# NTEIS Cloud Integration Runbook (Vercel + Supabase + MongoDB Atlas + AWS)
+# NTEIS Cloud Integration & Operations Runbook
+**(Vercel + Supabase + MongoDB Atlas + AWS)**
 
-This document defines the exact service boundaries, data ownership, environment variable contracts, and activation sequence for NTEIS v0.1 (`PROTOTYPE_MODE=true`, `SYNTHETIC_DATA_ONLY=true`).
+This runbook defines service boundaries, environment isolation contracts, portability strategy, and step-by-step recovery procedures for NTEIS v0.1 (`PROTOTYPE_MODE=true`, `SYNTHETIC_DATA_ONLY=true`, `LIVE_GOV_DB_ACCESS=false`).
+
+---
 
 ## 1. Architecture & Data Ownership Boundaries
 
 | Service | Owned Responsibilities | Prohibited Responsibilities |
 | :--- | :--- | :--- |
-| **Vercel** | Hosts `nteis-app/frontend` (Next.js 14 App Router, Spatial UI, 3D India Map), previews on PRs, and `/api/v1/*` proxy rewrites to FastAPI via `BACKEND_INTERNAL_URL` / `BACKEND_API_ORIGIN`. | Must never host `SECRET_KEY`, `SUPABASE_SECRET_KEY`, `DATABASE_URL`, or `MONGODB_URI` in `NEXT_PUBLIC_*` client bundles. |
-| **Supabase** | Authoritative managed PostgreSQL 15 + PostGIS database (`emission_factors`, `emission_records`, `spatial_corridor_anchors`, `audit_logs`), RLS policies, Auth, and private `.dta` Storage bucket (`nteis-stata-uploads`). | Never allow anonymous (`anon`) writes or unauthenticated table dumps; `SUPABASE_SECRET_KEY` remains backend-only. |
-| **MongoDB Atlas** | Strictly optional document metadata persistence (`ingestion_manifests`, `methodology_documents`) enforced via `ALLOWED_COLLECTIONS` in `app/db/mongo.py`. | Must never duplicate PostgreSQL emission calculations, factor tables, or credentials. |
-| **AWS (ECS/ALB/RDS)** | FastAPI backend compute, WAF/KMS/Secrets Manager, S3 archive, CloudWatch alerts, managed via Terraform in `nteis-app/infra/terraform/`. | Never inject production `.tfvars` or state files into Git. |
+| **Vercel** | Hosts `nteis-app/frontend` (Next.js 14 App Router, Spatial UI, 3D India Map), PR preview deployments, edge security headers (`vercel.json`), and `/api/v1/*` proxy rewrites. | Must never embed `SECRET_KEY`, `SUPABASE_SECRET_KEY`, `DATABASE_URL`, or `MONGODB_URI` in `NEXT_PUBLIC_*` bundles or run long ETL workers. |
+| **Supabase** | Authoritative managed PostgreSQL 15 + PostGIS database (`emission_factors`, `emission_records`, `spatial_corridor_anchors`, `audit_logs`), `FORCE RLS`, Auth, and private `.dta` storage (`nteis-stata-uploads`). | Never enable anonymous (`anon`) writes, public confidential buckets, or unencrypted non-TLS remote DB URLs in staging/prod. |
+| **MongoDB Atlas** | Strictly optional document store limited by allowlist to `ingestion_manifests` and `methodology_documents` in [mongo.py](backend/app/db/mongo.py). | Must never duplicate PostgreSQL emission calculations, factor tables, or user auth tables, and never connect directly from the browser. |
+| **AWS (ECS/ALB/RDS)** | FastAPI runtime, KMS CMK, WAFv2, Secrets Manager, S3 archive, CloudWatch alarms (`nteis-app/infra/terraform/`). | Never track `.tfstate`, `crash.log`, or production secrets in Git. |
 
-## 2. Vercel Monorepo Configuration
+---
 
+## 2. Environment Separation & Variable Contract
+
+Maintain strictly isolated credentials and endpoints across **Local**, **Preview**, **Staging**, and **Production**:
+- **Vercel Preview deployments** must target an isolated preview Supabase branch/database — **never** production credentials.
+- **Browser-visible vars (`NEXT_PUBLIC_*`)**: only `NEXT_PUBLIC_API_URL=/api/v1` (and optional public Supabase URL/publishable key when browser Supabase SDK features are enabled).
+- **Server-only vars**: `BACKEND_INTERNAL_URL`, `DATABASE_URL`, `SECRET_KEY`, `SUPABASE_SECRET_KEY`, `MONGODB_URI`, `AWS_DEPLOY_ROLE_ARN`.
+
+### Vercel Monorepo Setup
 1. Set Vercel **Root Directory** to `nteis-app/frontend`.
-2. Vercel security headers and Mumbai region (`bom1`) are declared in `nteis-app/frontend/vercel.json`.
-3. Server-side API rewrites are declared in `nteis-app/frontend/next.config.js`:
-   - `BACKEND_INTERNAL_URL` (or `BACKEND_API_ORIGIN`) routes `/api/v1/:path*` to the FastAPI backend.
-   - `NEXT_PUBLIC_API_URL=/api/v1` keeps browser requests same-origin without leaking internal hostnames or secrets.
-   - `/api/health` provides a stateless Next.js edge/lambda health probe.
+2. Build Command: `npm run build` | Install Command: `npm ci` | Node.js: `20.x`.
+3. Production branch: `main`. Enable automatic PR Preview deployments.
 
-## 3. Supabase Schema & RLS Activation
+### Relational Portability Strategy (Supabase <-> AWS RDS PostgreSQL)
+- Both Supabase and AWS RDS target **PostgreSQL 15 + PostGIS**.
+- Choose **one authoritative database per environment**. Never dual-write or mirror bidirectionally.
+- To migrate from Supabase prototype hosting to Government/AWS RDS: freeze writes cleanly, run `pg_dump --format=custom --no-owner`, restore via `pg_restore` into RDS PostgreSQL 15 (`rds.force_ssl=1`), switch Secrets Manager `DATABASE_URL`, and validate row checksums + Alembic `alembic current`.
 
-1. Migration SQL: `supabase/migrations/20261204000001_nteis_core_postgis_rls.sql`
-2. Seed SQL: `supabase/seed.sql` (synthetic emission factors & 3 corridor anchor nodes).
-3. Local configuration: `supabase/config.toml` (`enable_signup = false`, `file_size_limit = "10MiB"`).
-4. Once Supabase CLI or MCP is authenticated:
+---
+
+## 3. Operational Recovery Playbooks
+
+### A. Vercel Deployment Rollback
+1. Open Vercel Dashboard -> Project (`nteis-frontend`) -> **Deployments** (or run `vercel rollback status`).
+2. Promote the last verified `READY` production deployment:
    ```bash
-   supabase link --project-ref <project-ref>
-   supabase db push
+   vercel promote <last-good-deployment-url-or-id>
    ```
-   And set backend runtime variables via Secrets Manager / server env:
-   - `DATABASE_URL` (Supabase pooler TLS URI with `sslmode=require`)
-   - `SUPABASE_URL` (`https://<project-ref>.supabase.co`)
-   - `SUPABASE_PUBLISHABLE_KEY` / `SUPABASE_SECRET_KEY` (server-side only)
+3. Verify `GET /api/health` (`200 OK`) and `GET /api/v1/health` (`200 OK`) before investigating the failing commit.
 
-## 4. MongoDB Atlas Optional Bounded Setup
+### B. Supabase Migration Failure
+1. Inspect the failing SQL step from CI logs or `supabase migration list`.
+2. Never edit already-applied production tables ad hoc in the SQL Editor without checking a forward migration into `supabase/migrations/`.
+3. Roll back uncommitted transactions automatically; if a partial object was created, write an idempotent corrective migration (`YYYYMMDDHHMMSS_fix_*.sql`), test it against PostgreSQL 15 + `supabase/tests/rls_policy_test.sql`, review via PR, and apply with `supabase db push`.
 
-MongoDB stays disabled cleanly (`integrations.mongodb: "disabled"`) unless `MONGODB_URI` is set on the backend:
-- Only collections in `ALLOWED_COLLECTIONS = {"ingestion_manifests", "methodology_documents"}` are accepted by `MongoMetadataClient`.
-- Non-development environments (`staging` / `production`) reject `mongodb://` URIs without TLS (`mongodb+srv://` or `?tls=true` required).
+### C. PostgreSQL / Supabase Connection Failure
+1. Check `GET /api/v1/health` (`integrations.database`) and CloudWatch `rds-cpu-high` / `alb-5xx-high` alarms.
+2. Verify connection string SSL enforcement (`?sslmode=require`) and security group egress (`5432` in VPC / authorized IP allowlist).
+3. Restart saturated FastAPI tasks (`aws ecs update-service --force-new-deployment`) and verify connection pool settings in `app/db/session.py`.
 
-## 5. GitHub Repository & Protected Branch Setup
+### D. MongoDB Atlas Network / Connection Failure
+1. `MongoMetadataClient` isolates MongoDB from core FastAPI startup and emission calculations; check `/api/v1/health` (`integrations.mongodb` reports `degraded` or `disabled` cleanly without crashing core routes).
+2. Verify Atlas Network Access IP allowlist (or AWS PrivateLink VPC peering) matches NAT Gateway EIPs — **never** add `0.0.0.0/0` as a workaround.
+3. Verify `MONGODB_URI` uses `mongodb+srv://` or `?tls=true` and inspect JSON Schema/unique index conflicts via `MongoMetadataClient.ensure_collection_indexes()`.
 
-Before pushing or enabling CD:
-1. Confirm repository visibility (`private` vs `public`) on `Hellthefox808/National-transportation-environmental-intelligence-system`.
-2. Resolve divergent initial commit (`f57d390` local vs remote `Initial commit`).
-3. Configure GitHub branch protection on `main` requiring CI checks (`backend-ci`, `frontend-ci`, `database-validation`, `iac-validation`) and `@Hellthefox808` review via `CODEOWNERS`.
+### E. Credential & Secret Rotation
+1. **JWT `SECRET_KEY`**: Generate a new `>= 32`-char CSPRNG key, update AWS Secrets Manager / Vercel env, and redeploy FastAPI cleanly (active user JWTs expire within `ACCESS_TOKEN_EXPIRE_MINUTES=30`).
+2. **Supabase `SUPABASE_SECRET_KEY` / DB Password**: Rotate via Supabase Dashboard -> Project Settings -> API/Database, update `Secrets Manager` (`runtime-config`) and CI environment secrets, and force new ECS task rollout.
+3. **MongoDB Atlas User**: Create replacement least-privilege DB user (`readWrite@nteis_metadata`), update `MONGODB_URI`, verify `/api/v1/health`, then revoke old user.
+
+### F. Backup & Restore Validation
+1. **AWS RDS**: Automated encrypted daily snapshots (`7` days non-prod, `30` days `prod`) + Point-in-Time Recovery (PITR). Restore into a staging clone and run `alembic check` + smoke queries monthly.
+2. **Supabase**: Verify daily PITR backups in Supabase Dashboard before destructive schema migrations.
+3. **MongoDB Atlas**: Verify continuous cloud backup snapshots on `M10+` clusters before index/validator changes.
+
+### G. Preview Environment Cleanup
+1. Vercel automatically cleans up/expires orphaned PR preview URLs upon PR close/merge.
+2. Confirm any ephemeral Supabase preview branches created for closed PRs are deleted after merge and verify no preview secrets remain bound to production resources.
