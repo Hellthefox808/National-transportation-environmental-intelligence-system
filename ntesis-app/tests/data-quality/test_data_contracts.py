@@ -65,5 +65,5 @@ class TestDataContracts:
             assert factor.synthetic is True
             assert factor.g_per_km >= 0
             assert isinstance(factor.version, str)
-            assert factor.vehicle_type in VehicleType
-            assert factor.fuel_type in FuelType
+            assert factor.vehicle_type.value in {v.value for v in VehicleType}
+            assert factor.fuel_type.value in {f.value for f in FuelType}
