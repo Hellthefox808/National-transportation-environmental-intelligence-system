@@ -193,6 +193,14 @@ def test_stata_path_traversal_and_extension_blocked():
     )
     assert bad_ext.status_code == 400
 
+    for unsafe_dta in (".dta", "bad name.dta", "-leadingdash.dta"):
+        bad_name = client.post(
+            "/api/v1/stata/upload",
+            headers=headers,
+            files={"file": (unsafe_dta, b"invalid", "application/octet-stream")},
+        )
+        assert bad_name.status_code == 400
+
 
 def test_production_and_staging_config_reject_weak_secrets():
     for env_name in ("prod", "production", "staging"):
@@ -304,7 +312,7 @@ def test_emission_records_persistence_and_audit_trail():
         assert rec["source_dataset"] == "synthetic"
 
         listed = client.get(
-            "/api/v1/emissions/records?mode=road&reporting_period=2026-Q1",
+            "/api/v1/emissions/records?mode=ROAD&pollutant=co2&reporting_period=2026-Q1",
             headers=headers,
         )
         assert listed.status_code == 200
@@ -357,3 +365,21 @@ def test_external_jwt_resolves_only_app_metadata_role(monkeypatch):
     safe_resolved = decode_external_token(elevated_attempt)
     assert safe_resolved is not None
     assert safe_resolved["role"] == "viewer"
+
+
+def test_long_password_bcrypt_prehash_and_rate_limiter_eviction():
+    from app.api.v1.auth import _MAX_TRACKED_IPS, _auth_attempts, _check_auth_rate_limit
+    from app.core.security import get_password_hash, verify_password
+
+    pw_90_a = "x" * 75 + "alpha-tail-90"
+    pw_90_b = "x" * 75 + "bravo-tail-90"
+    hashed = get_password_hash(pw_90_a)
+    assert verify_password(pw_90_a, hashed) is True
+    assert verify_password(pw_90_b, hashed) is False
+
+    _auth_attempts.clear()
+    for i in range(_MAX_TRACKED_IPS + 25):
+        _auth_attempts[f"198.51.100.{i}"].append(0.0)
+    _check_auth_rate_limit("203.0.113.1")
+    assert len(_auth_attempts) <= _MAX_TRACKED_IPS
+    _auth_attempts.clear()

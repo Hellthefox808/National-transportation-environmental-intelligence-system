@@ -1,13 +1,16 @@
 """Stata .dta file API routes."""
 
+import logging
 import os
 from pathlib import Path
+import re
 import tempfile
 from typing import List
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
 from app.api.v1.auth import get_current_user, require_role
+from app.core.security import redact_sensitive_text
 from app.schemas.stata import (
     StataFileInfo,
     StataIngestResponse,
@@ -16,12 +19,14 @@ from app.schemas.stata import (
 from app.services.stata_reader import DATA_DIR, StataReader
 
 router = APIRouter()
+logger = logging.getLogger("nteis.api.stata")
 
 BOUNDARY_NOTICE = (
     "All data is SYNTHETIC — simulated for prototype demonstration. "
     "No live government database access. No real citizen location histories."
 )
 MAX_STATA_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB safety cap
+_SAFE_DTA_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.dta$")
 
 
 @router.get(
@@ -108,10 +113,10 @@ def upload_stata_file(
         )
 
     safe_filename = Path(file.filename).name
-    if safe_filename != file.filename or not safe_filename.endswith(".dta"):
+    if safe_filename != file.filename or not _SAFE_DTA_FILENAME_RE.match(safe_filename):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only direct .dta (Stata) filenames are accepted.",
+            detail="Only direct safe .dta (Stata) filenames are accepted.",
         )
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -140,8 +145,12 @@ def upload_stata_file(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         )
-    except Exception:
+    except Exception as exc:
         tmp_path.unlink(missing_ok=True)
+        logger.warning(
+            "Failed to process uploaded Stata dataset: %s",
+            redact_sensitive_text(str(exc)),
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to process uploaded Stata dataset.",

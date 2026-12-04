@@ -183,9 +183,17 @@ resource "aws_ecs_task_definition" "backend" {
 
   container_definitions = jsonencode([
     {
-      name      = "backend"
-      image     = var.backend_image
-      essential = true
+      name        = "backend"
+      image       = var.backend_image
+      essential   = true
+      stopTimeout = 30
+      healthCheck = {
+        command     = ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)\" || exit 1"]
+        interval    = 30
+        timeout     = 5
+        retries     = 3
+        startPeriod = 15
+      }
       portMappings = [
         {
           containerPort = 8000
@@ -228,9 +236,17 @@ resource "aws_ecs_task_definition" "frontend" {
 
   container_definitions = jsonencode([
     {
-      name      = "frontend"
-      image     = var.frontend_image
-      essential = true
+      name        = "frontend"
+      image       = var.frontend_image
+      essential   = true
+      stopTimeout = 30
+      healthCheck = {
+        command     = ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/login').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))\""]
+        interval    = 30
+        timeout     = 5
+        retries     = 3
+        startPeriod = 15
+      }
       portMappings = [
         {
           containerPort = 3000

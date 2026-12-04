@@ -90,6 +90,9 @@ jobs:
       - name: Lint
         run: cd nteis-app/frontend && npm run lint
 
+      - name: Dependency vulnerability audit
+        run: cd nteis-app/frontend && npm audit --audit-level=high
+
       - name: Production build
         env:
           NEXT_PUBLIC_API_URL: /api/v1

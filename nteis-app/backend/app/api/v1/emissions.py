@@ -1,12 +1,15 @@
 """Emission calculation and records API routes."""
 
 from datetime import datetime, timezone
+import logging
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.v1.auth import get_current_user, require_role
+from app.core.security import redact_sensitive_text
 from app.db.session import get_db
 from app.models.emission import AuditLog, EmissionRecord
 from app.schemas.emission import (
@@ -18,6 +21,7 @@ from app.services.emission_engine import CalculationResult, EmissionEngine
 from app.services.synthetic_data import generate_synthetic_dataset
 
 router = APIRouter()
+logger = logging.getLogger("nteis.api.emissions")
 
 BOUNDARY_NOTICE = (
     "Result is ESTIMATED, not MEASURED. "
@@ -155,8 +159,12 @@ def create_emission_record(
         db.add(audit)
         db.commit()
         db.refresh(record)
-    except Exception:
+    except Exception as exc:
         db.rollback()
+        logger.warning(
+            "Failed to persist emission record: %s",
+            redact_sensitive_text(str(exc)),
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database unavailable for emission record persistence.",
@@ -187,11 +195,11 @@ def list_emission_records(
     try:
         query = db.query(EmissionRecord)
         if mode:
-            query = query.filter(EmissionRecord.transport_mode == mode.lower())
+            query = query.filter(func.lower(EmissionRecord.transport_mode) == mode.strip().lower())
         if pollutant:
-            query = query.filter(EmissionRecord.pollutant == pollutant)
+            query = query.filter(func.lower(EmissionRecord.pollutant) == pollutant.strip().lower())
         if reporting_period:
-            query = query.filter(EmissionRecord.reporting_period == reporting_period)
+            query = query.filter(EmissionRecord.reporting_period == reporting_period.strip())
         rows = (
             query.order_by(EmissionRecord.created_at.desc())
             .offset(offset)
@@ -199,7 +207,11 @@ def list_emission_records(
             .all()
         )
         return rows
-    except Exception:
+    except Exception as exc:
+        logger.warning(
+            "Failed to read emission records: %s",
+            redact_sensitive_text(str(exc)),
+        )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database unavailable for reading emission records.",

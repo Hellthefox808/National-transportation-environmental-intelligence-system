@@ -31,6 +31,7 @@ resource "aws_kms_key" "this" {
           ArnLike = {
             "kms:EncryptionContext:aws:logs:arn" = [
               "arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/ecs/${var.name_prefix}/*",
+              "arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/vpc/${var.name_prefix}/*",
               "arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:aws-waf-logs-${var.name_prefix}*"
             ]
           }
@@ -39,7 +40,7 @@ resource "aws_kms_key" "this" {
       {
         Sid       = "AllowCloudWatchAndSnsServiceUsage"
         Effect    = "Allow"
-        Principal = { Service = ["cloudwatch.amazonaws.com", "sns.amazonaws.com"] }
+        Principal = { Service = ["cloudwatch.amazonaws.com", "sns.amazonaws.com", "logging.s3.amazonaws.com"] }
         Action = [
           "kms:Decrypt",
           "kms:GenerateDataKey*"

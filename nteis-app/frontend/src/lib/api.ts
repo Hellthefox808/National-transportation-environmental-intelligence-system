@@ -4,15 +4,22 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1"
 
 export const api: AxiosInstance = axios.create({
   baseURL: API_BASE,
+  timeout: 15000,
   headers: {
     "Content-Type": "application/json",
   },
 })
 
+function generateCorrelationId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `client-${crypto.randomUUID()}`
+  }
+  return `client-${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
 // Request correlation ID + auth token for traceability
 api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
-  const correlationId = `client-${Date.now()}-${Math.random().toString(36).slice(2)}`
-  config.headers["X-Correlation-ID"] = correlationId
+  config.headers["X-Correlation-ID"] = generateCorrelationId()
 
   if (typeof window !== "undefined") {
     const token = localStorage.getItem("nteis_token")
@@ -34,9 +41,7 @@ api.interceptors.response.use(
       if (typeof window !== "undefined") {
         localStorage.removeItem("nteis_token")
         localStorage.removeItem("nteis_user")
-        if (window.location.pathname !== "/login") {
-          window.location.href = "/login"
-        }
+        window.dispatchEvent(new CustomEvent("nteis:unauthorized"))
       }
     }
     return Promise.reject(error)

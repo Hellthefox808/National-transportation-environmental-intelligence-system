@@ -40,13 +40,13 @@ app = FastAPI(
     openapi_url=None if settings.is_production else "/api/v1/openapi.json",
 )
 
-# CORS — restrict to configured origins
+# CORS — restrict to configured origins and explicit headers
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
+    allow_headers=["Authorization", "Content-Type", "X-Correlation-ID", "Accept"],
 )
 
 # Trusted host — prevent Host header attacks while supporting local dev & configured ALB hosts
@@ -70,6 +70,8 @@ async def security_and_observability_middleware(request: Request, call_next):
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Permissions-Policy"] = "geolocation=(), camera=(), microphone=()"
+        if not settings.is_development:
+            response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
         if request.url.path.startswith("/api/v1/auth"):
             response.headers["Cache-Control"] = "no-store"
         return response

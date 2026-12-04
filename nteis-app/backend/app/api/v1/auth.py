@@ -39,8 +39,22 @@ _DUMMY_HASH = get_password_hash("nteis-timing-padding-secret")
 
 _rate_lock = Lock()
 _auth_attempts: dict[str, deque[float]] = defaultdict(deque)
+_MAX_TRACKED_IPS = 10_000
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/token")
+
+
+def _prune_stale_rate_buckets(now: float, window: float) -> None:
+    """Evict expired IP buckets so _auth_attempts memory stays bounded."""
+    stale_ips = [
+        ip for ip, q in _auth_attempts.items() if not q or (now - q[-1]) > window
+    ]
+    for ip in stale_ips:
+        del _auth_attempts[ip]
+    if len(_auth_attempts) >= _MAX_TRACKED_IPS:
+        overflow = len(_auth_attempts) - _MAX_TRACKED_IPS + 1
+        for ip in list(_auth_attempts.keys())[:overflow]:
+            del _auth_attempts[ip]
 
 
 def _check_auth_rate_limit(client_ip: str) -> None:
@@ -48,6 +62,8 @@ def _check_auth_rate_limit(client_ip: str) -> None:
     window = 60.0
     limit = settings.AUTH_RATE_LIMIT_PER_MIN
     with _rate_lock:
+        if len(_auth_attempts) >= _MAX_TRACKED_IPS:
+            _prune_stale_rate_buckets(now, window)
         bucket = _auth_attempts[client_ip]
         while bucket and (now - bucket[0]) > window:
             bucket.popleft()

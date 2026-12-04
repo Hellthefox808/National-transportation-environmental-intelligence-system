@@ -36,6 +36,10 @@ jobs:
             echo "AWS_DEPLOY_ROLE_ARN secret is not configured for environment ${{ github.event.inputs.environment }}."
             exit 1
           fi
+          if [ -z "${{ vars.ECR_REGISTRY }}" ]; then
+            echo "ECR_REGISTRY variable is not configured for environment ${{ github.event.inputs.environment }}."
+            exit 1
+          fi
 
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v4
@@ -50,6 +54,8 @@ jobs:
 
       - name: Apply immutable image release via Terraform
         working-directory: nteis-app/infra/terraform
+        env:
+          TF_IN_AUTOMATION: "true"
         run: |
           terraform init -input=false
           terraform plan -input=false \

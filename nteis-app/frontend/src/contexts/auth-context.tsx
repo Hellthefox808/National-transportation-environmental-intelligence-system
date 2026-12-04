@@ -8,6 +8,7 @@ import {
   useEffect,
   ReactNode,
 } from "react"
+import { usePathname, useRouter } from "next/navigation"
 
 export interface AuthUser {
   username: string
@@ -40,6 +41,8 @@ function isTokenExpired(token: string): boolean {
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const router = useRouter()
+  const pathname = usePathname()
   const [token, setTokenState] = useState<string | null>(null)
   const [user, setUser] = useState<AuthUser | null>(null)
   const [isHydrated, setIsHydrated] = useState(false)
@@ -78,6 +81,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setTokenState(null)
     setUser(null)
   }, [])
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      setTokenState(null)
+      setUser(null)
+      if (pathname !== "/login") {
+        router.replace("/login")
+      }
+    }
+    window.addEventListener("nteis:unauthorized", handleUnauthorized)
+    return () => window.removeEventListener("nteis:unauthorized", handleUnauthorized)
+  }, [pathname, router])
 
   const setToken = useCallback((t: string | null) => {
     if (t && !isTokenExpired(t)) {
