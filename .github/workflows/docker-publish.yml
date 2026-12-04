@@ -64,6 +64,33 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
+      - name: Smoke test built runtime container
+        run: |
+          IMAGE="nteis-${{ matrix.service }}:${{ github.sha }}"
+          CID="nteis-smoke-${{ matrix.service }}"
+          trap 'docker rm -f "${CID}" >/dev/null 2>&1 || true' EXIT
+          if [ "${{ matrix.service }}" = "backend" ]; then
+            docker run -d --name "${CID}" -p 18000:8000 \
+              -e DATABASE_URL="sqlite:////tmp/smoke_nteis.db" \
+              -e SECRET_KEY="ci-smoke-test-secret-key-min-32-chars-only" \
+              -e ENVIRONMENT="development" \
+              "${IMAGE}"
+            URL="http://127.0.0.1:18000/api/v1/health"
+          else
+            docker run -d --name "${CID}" -p 13000:3000 "${IMAGE}"
+            URL="http://127.0.0.1:13000/api/health"
+          fi
+          for i in $(seq 1 30); do
+            if BODY=$(curl -sf "${URL}"); then
+              echo "Container smoke response: ${BODY}"
+              echo "${BODY}" | python3 -c "import json,sys; d=json.load(sys.stdin); assert d['status']=='ok' and d['prototype_mode'] is True"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs "${CID}" || true
+          exit 1
+
       - name: Scan built image with Trivy
         uses: aquasecurity/trivy-action@v0.36.0
         with:

@@ -54,6 +54,7 @@ jobs:
           cd nteis-app/backend
           python -m tests.test_smoke
           python -m tests.test_verification
+          python -c "from app.main import app; schema = app.openapi(); assert '/api/v1/health/ready' in schema['paths'] and '/api/v1/geospatial/india/states' in schema['paths']"
           python -m pytest tests/ -v -p no:cacheprovider
           rm -f test_ci_nteis.db
 
@@ -89,6 +90,9 @@ jobs:
 
       - name: Lint
         run: cd nteis-app/frontend && npm run lint
+
+      - name: Security & config unit tests
+        run: cd nteis-app/frontend && npm test
 
       - name: Dependency vulnerability audit
         run: cd nteis-app/frontend && npm audit --audit-level=high
@@ -135,6 +139,8 @@ jobs:
           PGPASSWORD: nteis_ci_ephemeral_password
         run: |
           cd nteis-app/backend
+          alembic upgrade head
+          alembic downgrade base
           alembic upgrade head
           python -c "
           import os, sqlalchemy as sa

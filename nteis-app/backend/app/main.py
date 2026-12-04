@@ -8,11 +8,14 @@ from typing import Any, Dict
 import uuid
 
 from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.v1 import auth, emissions, geospatial, health, stata
 from app.core.config import settings
+from app.core.security import redact_sensitive_text
 
 logger = logging.getLogger("nteis.api")
 if not logger.handlers:
@@ -59,6 +62,7 @@ app.add_middleware(
 @app.middleware("http")
 async def security_and_observability_middleware(request: Request, call_next):
     correlation_id = request.headers.get("X-Correlation-ID") or str(uuid.uuid4())
+    request.state.correlation_id = correlation_id
     start = time.perf_counter()
     status_code = 500
     response = None
@@ -94,6 +98,31 @@ async def security_and_observability_middleware(request: Request, call_next):
                 }
             )
         )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    cid = getattr(request.state, "correlation_id", None) or str(uuid.uuid4())
+    return JSONResponse(
+        status_code=422,
+        content={"detail": exc.errors(), "correlation_id": cid},
+        headers={"X-Correlation-ID": cid},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    cid = getattr(request.state, "correlation_id", None) or str(uuid.uuid4())
+    logger.error(
+        "Unhandled server exception [cid=%s]: %s",
+        cid,
+        redact_sensitive_text(str(exc)),
+    )
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error.", "correlation_id": cid},
+        headers={"X-Correlation-ID": cid},
+    )
 
 
 # Include routers

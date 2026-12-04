@@ -383,3 +383,27 @@ def test_long_password_bcrypt_prehash_and_rate_limiter_eviction():
     _check_auth_rate_limit("203.0.113.1")
     assert len(_auth_attempts) <= _MAX_TRACKED_IPS
     _auth_attempts.clear()
+
+
+def test_readiness_endpoint_and_validation_correlation_id(monkeypatch):
+    import app.api.v1.health as health_mod
+
+    ok_resp = client.get("/api/v1/health/ready")
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["status"] == "ready"
+    assert ok_resp.json()["integrations"]["database"] == "connected"
+
+    monkeypatch.setattr(health_mod, "check_database_health", lambda: "degraded")
+    degraded = client.get("/api/v1/health/ready")
+    assert degraded.status_code == 503
+    assert degraded.json()["status"] == "degraded"
+
+    cid = "req-corr-test-123"
+    invalid = client.post(
+        "/api/v1/emissions/calculate",
+        headers={**_auth_headers(), "X-Correlation-ID": cid},
+        json={"transport_mode": "road", "distance_km": "invalid-number"},
+    )
+    assert invalid.status_code == 422
+    assert invalid.headers.get("X-Correlation-ID") == cid
+    assert invalid.json().get("correlation_id") == cid

@@ -1,0 +1,68 @@
+import assert from "node:assert/strict"
+import fs from "node:fs"
+import { createRequire } from "node:module"
+import path from "node:path"
+import test from "node:test"
+import { fileURLToPath } from "node:url"
+
+const require = createRequire(import.meta.url)
+const frontendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+
+test("vercel.json enforces security headers and MapLibre-compatible CSP", () => {
+  const vercel = JSON.parse(
+    fs.readFileSync(path.join(frontendRoot, "vercel.json"), "utf8"),
+  )
+  assert.equal(vercel.framework, "nextjs")
+
+  const globalHeaders = Object.fromEntries(
+    vercel.headers[0].headers.map((h) => [h.key, h.value]),
+  )
+  assert.equal(globalHeaders["X-Content-Type-Options"], "nosniff")
+  assert.equal(globalHeaders["X-Frame-Options"], "DENY")
+  assert.equal(globalHeaders["X-DNS-Prefetch-Control"], "off")
+
+  const csp = globalHeaders["Content-Security-Policy"]
+  assert.ok(csp, "Content-Security-Policy must be defined")
+  assert.match(csp, /object-src 'none'/)
+  assert.match(csp, /frame-ancestors 'none'/)
+  assert.match(csp, /worker-src 'self' blob:/)
+  assert.match(csp, /basemaps\.cartocdn\.com/)
+})
+
+test("next.config.js disables X-Powered-By and proxies /api/v1/*", async () => {
+  const nextConfig = require(path.join(frontendRoot, "next.config.js"))
+  assert.equal(nextConfig.poweredByHeader, false)
+  assert.equal(nextConfig.output, "standalone")
+  const rewrites = await nextConfig.rewrites()
+  assert.ok(
+    rewrites.some(
+      (r) => r.source === "/api/v1/:path*" && r.destination.endsWith("/api/v1/:path*"),
+    ),
+  )
+})
+
+test("frontend sources never leak server-only secret names or use imperative window.location nav", () => {
+  const srcDir = path.join(frontendRoot, "src")
+  const forbidden = ["SUPABASE_SECRET_KEY", "SUPABASE_SERVICE_ROLE", "MONGODB_URI"]
+
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(full)
+      } else if (/\.(ts|tsx|js|jsx)$/.test(entry.name)) {
+        const content = fs.readFileSync(full, "utf8")
+        for (const token of forbidden) {
+          assert.equal(content.includes(token), false, `${token} found in ${full}`)
+        }
+        assert.equal(
+          /window\.location\.(href|assign)\s*=/.test(content),
+          false,
+          `Imperative window.location assignment found in ${full}`,
+        )
+      }
+    }
+  }
+
+  walk(srcDir)
+})
