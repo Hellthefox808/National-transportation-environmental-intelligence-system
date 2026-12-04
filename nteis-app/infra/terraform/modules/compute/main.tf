@@ -46,7 +46,7 @@ resource "aws_ecr_lifecycle_policy" "cleanup" {
     rules = [{
       rulePriority = 1
       description  = "Retain last 20 tagged images"
-      selection = {
+      selection    = {
         tagStatus   = "any"
         countType   = "imageCountMoreThan"
         countNumber = 20
@@ -78,11 +78,11 @@ resource "aws_ecs_cluster" "this" {
 }
 
 resource "aws_lb" "this" {
-  name               = "${var.name_prefix}-alb"
-  internal           = false
-  load_balancer_type = "application"
-  security_groups    = [var.alb_security_group_id]
-  subnets            = var.public_subnet_ids
+  name                       = "${var.name_prefix}-alb"
+  internal                   = false
+  load_balancer_type         = "application"
+  security_groups            = [var.alb_security_group_id]
+  subnets                    = var.public_subnet_ids
   drop_invalid_header_fields = true
 }
 
@@ -204,9 +204,9 @@ resource "aws_ecs_task_definition" "backend" {
   task_role_arn            = var.ecs_task_role_arn
 
   container_definitions = jsonencode([{
-    name      = "backend"
-    image     = var.backend_image
-    essential = true
+    name         = "backend"
+    image        = var.backend_image
+    essential    = true
     portMappings = [{
       containerPort = 8000
       protocol      = "tcp"
@@ -226,7 +226,7 @@ resource "aws_ecs_task_definition" "backend" {
     ]
     logConfiguration = {
       logDriver = "awslogs"
-      options = {
+      options   = {
         "awslogs-group"         = aws_cloudwatch_log_group.backend.name
         "awslogs-region"        = var.aws_region
         "awslogs-stream-prefix" = "ecs"
@@ -245,9 +245,9 @@ resource "aws_ecs_task_definition" "frontend" {
   task_role_arn            = var.ecs_frontend_task_role_arn
 
   container_definitions = jsonencode([{
-    name = "frontend"
-    image     = var.frontend_image
-    essential = true
+    name         = "frontend"
+    image        = var.frontend_image
+    essential    = true
     portMappings = [{
       containerPort = 3000
       protocol      = "tcp"
@@ -258,7 +258,7 @@ resource "aws_ecs_task_definition" "frontend" {
     ]
     logConfiguration = {
       logDriver = "awslogs"
-      options = {
+      options   = {
         "awslogs-group"         = aws_cloudwatch_log_group.frontend.name
         "awslogs-region"        = var.aws_region
         "awslogs-stream-prefix" = "ecs"

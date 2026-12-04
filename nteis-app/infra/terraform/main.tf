@@ -35,7 +35,7 @@ resource "aws_iam_role_policy" "ecs_task_s3" {
   role = module.security.ecs_task_role_name
 
   policy = jsonencode({
-    Version = "2012-10-17"
+    Version   = "2012-10-17"
     Statement = [
       {
         Effect   = "Allow"
