@@ -28,7 +28,7 @@
 
 **NTEIS** is a federated environmental intelligence engineering prototype designed to calculate, audit, and visualize multi-modal transportation emissions across **Road**, **Aviation**, and **Maritime** transport in India.
 
-It pairs a deterministic Python FastAPI calculation engine and India 3D geospatial service with a responsive Next.js 14 spatial interface, PostgreSQL/PostGIS/Supabase schema & Row Level Security (RLS), optional bounded MongoDB Atlas metadata persistence, and AWS Terraform Infrastructure as Code.
+It pairs a deterministic Python FastAPI calculation engine and India 3D geospatial service with a responsive Next.js 16.5 spatial interface, PostgreSQL/PostGIS/Supabase schema & Row Level Security (RLS), optional bounded MongoDB Atlas metadata persistence, and AWS Terraform Infrastructure as Code.
 
 ---
 
@@ -50,20 +50,20 @@ Every module enforces strict technical and policy guardrails:
 
 ```mermaid
 flowchart LR
-    User["Analyst / Reviewer Browser"] --> Vercel["Next.js 14 Frontend (Vercel / ECS)"]
+    User["Analyst / Reviewer Browser"] --> Vercel["Next.js 16.5 Frontend (Vercel / ECS)"]
     Vercel -->|"/api/v1/* proxy rewrite"| FastAPI["FastAPI Backend (ECS Fargate / Docker)"]
-    FastAPI -->|"Authoritative relational & spatial store"| PG["PostgreSQL 15 + PostGIS (Supabase RLS / AWS RDS)"]
+    FastAPI -->|"Authoritative relational & spatial store"| PG["PostgreSQL 15/17 + PostGIS (Supabase RLS / AWS RDS)"]
     FastAPI -.->|"Optional bounded document metadata"| Mongo["MongoDB Atlas (ingestion_manifests, methodology_documents)"]
     FastAPI -->|"Encrypted dataset artifacts"| S3["AWS S3 / Supabase Private Storage"]
 ```
 
 | Layer | Technology | Owned Scope |
 | :--- | :--- | :--- |
-| **Frontend** | Next.js 14 (App Router), React 18, TypeScript, Tailwind CSS, MapLibre GL JS | Spatial Glassmorphic UI, India 3D Map, Calculator, Stata `.dta` Upload UI, Settings telemetry |
-| **Backend API** | Python 3.11+, FastAPI, Pydantic v2, SQLAlchemy 2.0, Alembic | JWT Auth, RBAC, Deterministic `EmissionEngine`, India Geospatial API, Stata Inspector, `/metrics` |
-| **Primary DB** | PostgreSQL 15 + PostGIS (`Alembic` + `supabase/migrations/`) | `emission_factors`, `emission_records`, `spatial_corridor_anchors`, `audit_logs` with strict RLS |
+| **Frontend** | Next.js 16.5 (App Router), React 18, TypeScript, Tailwind CSS, MapLibre GL JS `5.24` | Spatial Glassmorphic UI, India 3D Map, Calculator, Stata `.dta` Upload UI, Settings telemetry |
+| **Backend API** | Python 3.11+, FastAPI, Pydantic v2, SQLAlchemy 2.0, Alembic | `PyJWT` Auth + `bcrypt` pre-hash, RBAC, Deterministic `EmissionEngine`, India Geospatial API, Stata Inspector, `/metrics` |
+| **Primary DB** | PostgreSQL + PostGIS (`Alembic` + `supabase/migrations/`) | `emission_factors`, `emission_records`, `spatial_corridor_anchors`, `audit_logs` with `FORCE ROW LEVEL SECURITY` |
 | **Document DB (Optional)** | MongoDB Atlas ([`mongo.py`](nteis-app/backend/app/db/mongo.py)) | Strictly bounded to `ingestion_manifests` and `methodology_documents` (server-only `MONGODB_URI`) |
-| **Infrastructure** | Terraform (`nteis-app/infra/terraform/`), Docker, GitHub Actions | Multi-AZ VPC, WAFv2 + rate limiting, KMS CMK, ALB + ECS Fargate Autoscaling, RDS SSL, FinOps alarms |
+| **Infrastructure** | Terraform `1.7` (`nteis-app/infra/terraform/`), Docker, GitHub Actions | Multi-AZ VPC + Flow Logs, WAFv2 + logs, KMS CMK, ALB + ECS Fargate Autoscaling, S3 access logging, RDS SSL + IAM auth, FinOps alarms |
 
 ---
 
@@ -126,7 +126,7 @@ National-transportation-environmental-intelligence-system/
 - **Hardened Stata `.dta` Dataset Reader** ([`stata_reader.py`](nteis-app/backend/app/services/stata_reader.py)):
   - Path-traversal defense, `.dta` extension validation, 10 MiB upload ceiling, atomic temp-file writes, metadata-only schema extraction, and JSON-safe NaN/Inf sanitization.
 - **Enterprise Auth & Observability** ([`security.py`](nteis-app/backend/app/core/security.py), [`main.py`](nteis-app/backend/app/main.py)):
-  - JWT validation (`exp`, `iat`, `jti`, `iss`, `aud`), non-prod gating for prototype accounts, per-IP login rate limits, structured JSON request logging with `X-Correlation-ID`, Prometheus `/metrics`, and strict security headers.
+  - `PyJWT` validation (`exp`, `iat`, `jti`, `iss`, `aud`), native `bcrypt` SHA-256 pre-hashing, non-prod gating for prototype accounts, bounded per-IP login rate limits, explicit CORS header allowlist, structured JSON request logging with `X-Correlation-ID`, Prometheus `/metrics`, and strict security headers.
 
 ---
 
@@ -157,7 +157,7 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
 
-**2. Frontend (Next.js 14)**
+**2. Frontend (Next.js 16.5 / Node 24)**
 ```bash
 cd nteis-app/frontend
 npm ci
@@ -171,7 +171,7 @@ npm run dev
 Full step-by-step cloud integration guidance lives in [nteis-app/INTEGRATION_RUNBOOK.md](nteis-app/INTEGRATION_RUNBOOK.md):
 
 - **Vercel:** Set Project **Root Directory** to `nteis-app/frontend`, set server env var `BACKEND_INTERNAL_URL` (pointing to your backend ALB/gateway origin), and keep `NEXT_PUBLIC_API_URL=/api/v1`.
-- **Supabase:** Link project and apply [20261204000001_nteis_core_postgis_rls.sql](supabase/migrations/20261204000001_nteis_core_postgis_rls.sql) + [seed.sql](supabase/seed.sql). Never expose `SUPABASE_SECRET_KEY` to `NEXT_PUBLIC_*`.
+- **Supabase:** Live prototype project `dtkanriuvhnoxpqlvzem` provisioned with [20261204000001_nteis_core_postgis_rls.sql](supabase/migrations/20261204000001_nteis_core_postgis_rls.sql) + [seed.sql](supabase/seed.sql) (`PostGIS 3.3.7`, `FORCE ROW LEVEL SECURITY`, private `nteis-stata-uploads` bucket). Never expose `SUPABASE_SECRET_KEY` to `NEXT_PUBLIC_*`.
 - **MongoDB Atlas (Optional):** Set `MONGODB_URI` (`mongodb+srv://...` or explicit `?tls=true` required in staging/prod) only if document-level `ingestion_manifests` or `methodology_documents` tracking is desired. Leaves cleanly disabled otherwise (`integrations.mongodb: "disabled"`).
 - **AWS Terraform:** Deploy VPC, WAFv2, KMS CMK, RDS PostgreSQL 15 (`rds.force_ssl=1`), Redis, S3, ECS Fargate, and FinOps SNS alerts from `nteis-app/infra/terraform/environments/{dev,staging,prod}.tfvars` with a configured encrypted S3 remote backend.
 
@@ -203,7 +203,7 @@ npm run build
 
 All pushes and pull requests to `main` are verified through [GitHub Actions](.github/workflows/):
 - [`ci.yml`](.github/workflows/ci.yml) — Python flake8/mypy/pytest, scientific dataset contract checks, PostgreSQL/PostGIS Alembic + Supabase SQL migration verification, Next.js build, and Terraform fmt/validate.
-- [`security-scan.yml`](.github/workflows/security-scan.yml) — CodeQL (`python` & `javascript-typescript`), Gitleaks full-history secret scanning, Trivy filesystem/IaC SARIF upload, and Bandit SAST.
+- [`security-scan.yml`](.github/workflows/security-scan.yml) — CodeQL `@v4` (`python` & `javascript-typescript`), Gitleaks full-history secret scanning, Trivy filesystem/IaC SARIF (`CRITICAL,HIGH`), and Bandit SAST.
 - [`docker-publish.yml`](.github/workflows/docker-publish.yml) — Multi-stage image build, Trivy image scan, immutable `sha-<commit>` GHCR publish with SBOM & provenance, and optional OIDC AWS ECR push.
 - [`dependency-review.yml`](.github/workflows/dependency-review.yml) — Pull-request license and CVE severity gate.
 - [`cd-deploy.yml`](.github/workflows/cd-deploy.yml) — Manual `workflow_dispatch` release using AWS OIDC and immutable image digests.
@@ -212,8 +212,7 @@ All pushes and pull requests to `main` are verified through [GitHub Actions](.gi
 
 ## 10. Security, ADRs & Known Limitations
 
-- Review [SECURITY.md](SECURITY.md) before reporting vulnerabilities; use private GitHub Security Advisories rather than public issues.
-- Review [ARCHITECTURE-DECISIONS.md](nteis-app/ARCHITECTURE-DECISIONS.md) for modular monolith, single-DB-per-environment, and bounded MongoDB ADRs.
-- Review [KNOWN-LIMITATIONS.md](nteis-app/KNOWN-LIMITATIONS.md) for v0.1 synthetic data & live-government isolation boundaries.
+- Review [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) before opening pull requests or reporting vulnerabilities (use private GitHub Security Advisories rather than public issues).
+- Review [CHANGELOG.md](CHANGELOG.md), [ARCHITECTURE-DECISIONS.md](nteis-app/ARCHITECTURE-DECISIONS.md), and [KNOWN-LIMITATIONS.md](nteis-app/KNOWN-LIMITATIONS.md) for v0.1 scope, ADRs, and live-government isolation boundaries.
 - Review [CODEOWNERS](CODEOWNERS) and [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) before opening pull requests.
 - Never commit `.env` files, API tokens, database credentials, `*.tfstate`, or private keys.
