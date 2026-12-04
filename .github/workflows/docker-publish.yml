@@ -55,7 +55,7 @@ jobs:
             type=raw,value=main,enable={{is_default_branch}}
 
       - name: Build image for verification and scanning
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
@@ -81,7 +81,7 @@ jobs:
 
       - name: Push immutable image to GHCR with SBOM and provenance
         if: github.event_name != 'pull_request'
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
