@@ -11,6 +11,7 @@ from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from app.core.config import settings
 from app.core.security import (
     create_access_token,
+    decode_external_token,
     decode_token,
     get_password_hash,
     verify_password,
@@ -60,21 +61,21 @@ def _check_auth_rate_limit(client_ip: str) -> None:
 
 def get_current_user(token: str = Depends(oauth2_scheme)):
     payload = decode_token(token)
-    if payload is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authentication credentials",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    username: str = payload.get("sub")
-    if not settings.PROTOTYPE_MODE or settings.is_production or username not in USERS_DB:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found or prototype credentials disabled",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    user = USERS_DB[username]
-    return {"username": user["username"], "role": user["role"]}
+    if payload is not None:
+        username: str = payload.get("sub")
+        if settings.PROTOTYPE_MODE and not settings.is_production and username in USERS_DB:
+            user = USERS_DB[username]
+            return {"username": user["username"], "role": user["role"]}
+
+    external = decode_external_token(token)
+    if external is not None:
+        return external
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid authentication credentials or provider disabled",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 
 def require_role(required_role: str):

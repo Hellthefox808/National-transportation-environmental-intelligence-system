@@ -210,8 +210,10 @@ All pushes and pull requests to `main` are verified through [GitHub Actions](.gi
 
 ---
 
-## 10. Security & Contribution
+## 10. Security, ADRs & Known Limitations
 
 - Review [SECURITY.md](SECURITY.md) before reporting vulnerabilities; use private GitHub Security Advisories rather than public issues.
+- Review [ARCHITECTURE-DECISIONS.md](nteis-app/ARCHITECTURE-DECISIONS.md) for modular monolith, single-DB-per-environment, and bounded MongoDB ADRs.
+- Review [KNOWN-LIMITATIONS.md](nteis-app/KNOWN-LIMITATIONS.md) for v0.1 synthetic data & live-government isolation boundaries.
 - Review [CODEOWNERS](CODEOWNERS) and [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) before opening pull requests.
 - Never commit `.env` files, API tokens, database credentials, `*.tfstate`, or private keys.

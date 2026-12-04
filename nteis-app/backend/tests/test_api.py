@@ -255,3 +255,105 @@ def test_india_geospatial_states_network_and_detail():
 
     missing = client.get("/api/v1/geospatial/india/states/Atlantis", headers=headers)
     assert missing.status_code == 404
+
+
+def test_emission_records_persistence_and_audit_trail():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db.base import Base
+    from app.db.session import get_db
+    from app.models.emission import AuditLog
+
+    mem_engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=mem_engine)
+    Base.metadata.create_all(bind=mem_engine)
+
+    def _override_db():
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        headers = _auth_headers("analyst", "analyst_dev_change_me")
+        created = client.post(
+            "/api/v1/emissions/records",
+            headers=headers,
+            json={
+                "transport_mode": "road",
+                "vehicle_category": "passenger car",
+                "fuel_category": "petrol",
+                "distance_km": 150.0,
+                "pollutant": "CO2",
+                "reporting_period": "2026-Q1",
+                "source_dataset": "synthetic",
+            },
+        )
+        assert created.status_code == 201
+        rec = created.json()["record"]
+        assert rec["emission_value"] == 18000.0
+        assert rec["provenance_class"] == "ESTIMATED"
+        assert rec["source_dataset"] == "synthetic"
+
+        listed = client.get(
+            "/api/v1/emissions/records?mode=road&reporting_period=2026-Q1",
+            headers=headers,
+        )
+        assert listed.status_code == 200
+        rows = listed.json()
+        assert len(rows) == 1
+        assert rows[0]["emission_value"] == 18000.0
+
+        with TestingSessionLocal() as db:
+            logs = db.query(AuditLog).all()
+            assert len(logs) == 1
+            assert logs[0].action == "emission_record.create"
+            assert logs[0].actor_id == "analyst"
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_external_jwt_resolves_only_app_metadata_role(monkeypatch):
+    from datetime import datetime, timezone
+    from app.core.security import decode_external_token
+
+    ext_secret = "external-supabase-jwt-test-secret-32chars"
+    monkeypatch.setattr(settings, "SUPABASE_JWT_SECRET", ext_secret)
+    token = jwt.encode(
+        {
+            "sub": "user-uuid-123",
+            "email": "analyst@example.org",
+            "aud": "authenticated",
+            "exp": int(datetime.now(timezone.utc).timestamp()) + 300,
+            "user_metadata": {"role": "administrator"},
+            "app_metadata": {"role": "analyst"},
+        },
+        ext_secret,
+        algorithm="HS256",
+    )
+    resolved = decode_external_token(token)
+    assert resolved is not None
+    assert resolved["username"] == "analyst@example.org"
+    assert resolved["role"] == "analyst"
+
+    elevated_attempt = jwt.encode(
+        {
+            "sub": "user-uuid-456",
+            "aud": "authenticated",
+            "exp": int(datetime.now(timezone.utc).timestamp()) + 300,
+            "user_metadata": {"role": "administrator"},
+        },
+        ext_secret,
+        algorithm="HS256",
+    )
+    safe_resolved = decode_external_token(elevated_attempt)
+    assert safe_resolved is not None
+    assert safe_resolved["role"] == "viewer"

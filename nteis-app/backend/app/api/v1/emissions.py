@@ -1,35 +1,32 @@
 """Emission calculation and records API routes."""
 
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from sqlalchemy.orm import Session
 
 from app.api.v1.auth import get_current_user, require_role
+from app.db.session import get_db
+from app.models.emission import AuditLog, EmissionRecord
 from app.schemas.emission import (
     EmissionCalculationRequest,
     EmissionFactorRead,
+    EmissionRecordRead,
 )
-from app.services.emission_engine import EmissionEngine
+from app.services.emission_engine import CalculationResult, EmissionEngine
 from app.services.synthetic_data import generate_synthetic_dataset
 
 router = APIRouter()
 
-
-@router.post(
-    "/emissions/calculate",
-    response_model=Dict[str, Any],
-    tags=["emissions"],
-    summary="Calculate transportation emissions (deterministic)",
+BOUNDARY_NOTICE = (
+    "Result is ESTIMATED, not MEASURED. "
+    "Not conclusive evidence of legal violations. "
+    "Synthetic prototype data only."
 )
-async def calculate_emissions(
-    request: EmissionCalculationRequest,
-    current_user=Depends(get_current_user),
-):
-    """Calculate emissions for a transportation activity.
 
-    Prototype boundary: source_dataset must be 'synthetic'.
-    Results are ESTIMATED, not MEASURED. Not conclusive evidence of legal violations.
-    """
+
+def _compute_deterministic(request: EmissionCalculationRequest) -> CalculationResult:
     if request.source_dataset != "synthetic":
         raise HTTPException(
             status_code=400,
@@ -47,47 +44,166 @@ async def calculate_emissions(
 
     try:
         if request.transport_mode == "road":
-            result = EmissionEngine.calculate_road(
+            return EmissionEngine.calculate_road(
                 vehicle_category=request.vehicle_category or "passenger car",
                 fuel_category=request.fuel_category or "petrol",
                 distance_km=request.distance_km,
                 pollutant=request.pollutant,
             )
-        elif request.transport_mode == "aviation":
-            result = EmissionEngine.calculate_aviation(
+        if request.transport_mode == "aviation":
+            return EmissionEngine.calculate_aviation(
                 flight_distance_km=request.distance_km,
                 is_international=request.is_international,
                 pollutant=request.pollutant,
             )
-        elif request.transport_mode == "maritime":
-            result = EmissionEngine.calculate_maritime(
+        if request.transport_mode == "maritime":
+            return EmissionEngine.calculate_maritime(
                 voyage_distance_km=request.distance_km,
                 is_international=request.is_international,
                 pollutant=request.pollutant,
             )
-        else:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unknown transport_mode: {request.transport_mode}",
-            )
-
-        return {
-            "calculation": {
-                "emission_value": result.emission_value,
-                "emission_unit": result.emission_unit,
-                "provenance_class": result.provenance_class,
-                "methodology_version": result.methodology_version,
-                "notes": result.notes,
-                "calculation_inputs": result.calculation_inputs,
-            },
-            "boundary_notice": (
-                "Result is ESTIMATED, not MEASURED. "
-                "Not conclusive evidence of legal violations. "
-                "Synthetic prototype data only."
-            ),
-        }
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unknown transport_mode: {request.transport_mode}",
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post(
+    "/emissions/calculate",
+    response_model=Dict[str, Any],
+    tags=["emissions"],
+    summary="Calculate transportation emissions (deterministic)",
+)
+async def calculate_emissions(
+    request: EmissionCalculationRequest,
+    current_user=Depends(get_current_user),
+):
+    """Calculate emissions for a transportation activity.
+
+    Prototype boundary: source_dataset must be 'synthetic'.
+    Results are ESTIMATED, not MEASURED. Not conclusive evidence of legal violations.
+    """
+    result = _compute_deterministic(request)
+    return {
+        "calculation": {
+            "emission_value": result.emission_value,
+            "emission_unit": result.emission_unit,
+            "provenance_class": result.provenance_class,
+            "methodology_version": result.methodology_version,
+            "notes": result.notes,
+            "calculation_inputs": result.calculation_inputs,
+        },
+        "boundary_notice": BOUNDARY_NOTICE,
+    }
+
+
+@router.post(
+    "/emissions/records",
+    status_code=status.HTTP_201_CREATED,
+    response_model=Dict[str, Any],
+    tags=["emissions"],
+    summary="Compute deterministically and persist an emission record with audit trail",
+)
+def create_emission_record(
+    payload: EmissionCalculationRequest,
+    http_request: Request,
+    db: Session = Depends(get_db),
+    current_user=Depends(require_role("analyst")),
+):
+    """Compute emissions server-side and persist record + audit event transactionally."""
+    result = _compute_deterministic(payload)
+    record_meta = dict(payload.metadata or {})
+    record_meta["synthetic"] = True
+    record_meta["inputs"] = result.calculation_inputs
+
+    record = EmissionRecord(
+        transport_mode=payload.transport_mode,
+        vehicle_category=payload.vehicle_category,
+        fuel_category=payload.fuel_category,
+        distance_km=payload.distance_km,
+        fuel_consumed_l=payload.fuel_consumed_l,
+        pollutant=payload.pollutant,
+        emission_value=result.emission_value,
+        emission_unit=result.emission_unit,
+        provenance_class=result.provenance_class,
+        methodology_version=result.methodology_version,
+        reporting_period=payload.reporting_period,
+        calculation_timestamp=datetime.now(timezone.utc),
+        source_dataset=payload.source_dataset,
+        quality_validation_status="validated",
+        extra_metadata=record_meta,
+    )
+    try:
+        db.add(record)
+        db.flush()
+        audit = AuditLog(
+            actor_id=current_user.get("username"),
+            action="emission_record.create",
+            resource_type="emission_record",
+            resource_id=str(record.id),
+            details={
+                "transport_mode": record.transport_mode,
+                "pollutant": record.pollutant,
+                "provenance_class": record.provenance_class,
+                "source_dataset": record.source_dataset,
+            },
+            ip_address=http_request.client.host if http_request.client else None,
+            user_agent=http_request.headers.get("user-agent"),
+        )
+        db.add(audit)
+        db.commit()
+        db.refresh(record)
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database unavailable for emission record persistence.",
+        )
+
+    return {
+        "record": EmissionRecordRead.model_validate(record).model_dump(mode="json"),
+        "boundary_notice": BOUNDARY_NOTICE,
+    }
+
+
+@router.get(
+    "/emissions/records",
+    response_model=List[EmissionRecordRead],
+    tags=["emissions"],
+    summary="List persisted synthetic emission records with filtering and pagination",
+)
+def list_emission_records(
+    mode: Optional[str] = Query(None, description="road | aviation | maritime"),
+    pollutant: Optional[str] = Query(None, description="CO2 | NOx | PM | SOx"),
+    reporting_period: Optional[str] = Query(None),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """Query persisted emission records safely with bounded pagination."""
+    try:
+        query = db.query(EmissionRecord)
+        if mode:
+            query = query.filter(EmissionRecord.transport_mode == mode.lower())
+        if pollutant:
+            query = query.filter(EmissionRecord.pollutant == pollutant)
+        if reporting_period:
+            query = query.filter(EmissionRecord.reporting_period == reporting_period)
+        rows = (
+            query.order_by(EmissionRecord.created_at.desc())
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+        return rows
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database unavailable for reading emission records.",
+        )
 
 
 @router.post(

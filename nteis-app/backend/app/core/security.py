@@ -1,10 +1,12 @@
 """Security utilities — authentication, tokens, password hashing."""
 
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import re
 from typing import Any, Dict, Optional, Union
 import uuid
 
+import httpx
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 
@@ -14,6 +16,7 @@ pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 JWT_ISSUER = "nteis"
 JWT_AUDIENCE = "nteis-api"
+ALLOWED_APP_ROLES = frozenset({"administrator", "analyst", "auditor", "viewer"})
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -67,6 +70,67 @@ def decode_token(token: str) -> Optional[Dict[str, Any]]:
             return None
         return payload
     except JWTError:
+        return None
+
+
+@lru_cache(maxsize=4)
+def _fetch_jwks(jwks_url: str) -> Dict[str, Any]:
+    resp = httpx.get(jwks_url, timeout=3.0)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def resolve_external_role(claims: Dict[str, Any]) -> str:
+    """Resolve role exclusively from server-managed app_metadata (never user_metadata)."""
+    app_meta = claims.get("app_metadata")
+    if isinstance(app_meta, dict):
+        candidate = str(app_meta.get("role", "")).strip().lower()
+        if candidate in ALLOWED_APP_ROLES:
+            return candidate
+    return "viewer"
+
+
+def decode_external_token(token: str) -> Optional[Dict[str, Any]]:
+    """Verify external Supabase / OIDC JWT when SUPABASE_JWT_SECRET or AUTH_JWKS_URL is set."""
+    if settings.SUPABASE_JWT_SECRET:
+        try:
+            payload = jwt.decode(
+                token,
+                settings.SUPABASE_JWT_SECRET,
+                algorithms=["HS256"],
+                audience="authenticated",
+                options={"require_exp": True, "require_sub": True},
+            )
+            return {
+                "username": str(payload.get("email") or payload.get("sub")),
+                "sub": str(payload.get("sub")),
+                "role": resolve_external_role(payload),
+                "provider": "external_jwt",
+            }
+        except JWTError:
+            return None
+
+    jwks_url = settings.AUTH_JWKS_URL
+    if not jwks_url and settings.SUPABASE_URL:
+        jwks_url = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/.well-known/jwks.json"
+    if not jwks_url:
+        return None
+    try:
+        jwks = _fetch_jwks(jwks_url)
+        payload = jwt.decode(
+            token,
+            jwks,
+            algorithms=["RS256", "ES256"],
+            audience="authenticated",
+            options={"require_exp": True, "require_sub": True},
+        )
+        return {
+            "username": str(payload.get("email") or payload.get("sub")),
+            "sub": str(payload.get("sub")),
+            "role": resolve_external_role(payload),
+            "provider": "jwks",
+        }
+    except Exception:
         return None
 
 

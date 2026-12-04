@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     SUPABASE_URL: Optional[str] = None
     SUPABASE_PUBLISHABLE_KEY: Optional[str] = None
     SUPABASE_SECRET_KEY: Optional[str] = None
+    SUPABASE_JWT_SECRET: Optional[str] = None
+    AUTH_JWKS_URL: Optional[str] = None
     SUPABASE_STORAGE_BUCKET: str = "nteis-stata-uploads"
 
     # Optional MongoDB Atlas bounded document metadata persistence
@@ -77,6 +79,11 @@ class Settings(BaseSettings):
                 raise ValueError("SUPABASE_URL must use https:// in staging/production.")
             if not (url.startswith("https://") or url.startswith("http://")):
                 raise ValueError("SUPABASE_URL must start with https:// or http://.")
+
+        if self.AUTH_JWKS_URL:
+            jwks = self.AUTH_JWKS_URL.strip()
+            if self.normalized_env in {"staging", "production"} and not jwks.startswith("https://"):
+                raise ValueError("AUTH_JWKS_URL must use https:// in staging/production.")
 
         if self.MONGODB_URI:
             uri = self.MONGODB_URI.strip()

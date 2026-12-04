@@ -10,10 +10,12 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    JSON,
     String,
     Text,
+    Uuid,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import relationship
 
 from app.db.base import Base
@@ -34,7 +36,7 @@ class EmissionFactor(Base):
 
     __tablename__ = "emission_factors"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     transport_mode = Column(String(50), nullable=False, index=True)
     vehicle_category = Column(String(50), nullable=True, index=True)
     fuel_category = Column(String(50), nullable=False, index=True)
@@ -54,7 +56,7 @@ class EmissionRecord(Base):
 
     __tablename__ = "emission_records"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     transport_mode = Column(String(50), nullable=False, index=True)
     vehicle_category = Column(String(50), nullable=True, index=True)
     fuel_category = Column(String(50), nullable=True, index=True)
@@ -66,7 +68,7 @@ class EmissionRecord(Base):
     provenance_class = Column(String(20), nullable=False, index=True)
     methodology_version = Column(String(20), nullable=False)
     emission_factor_id = Column(
-        UUID(as_uuid=True),
+        Uuid(as_uuid=True),
         ForeignKey("emission_factors.id"),
         nullable=True,
     )
@@ -77,7 +79,7 @@ class EmissionRecord(Base):
     source_dataset = Column(String(100), nullable=False)
     source_record_id = Column(String(100), nullable=True)
     quality_validation_status = Column(String(20), default="pending", nullable=False)
-    extra_metadata = Column("metadata", JSONB, nullable=True)
+    extra_metadata = Column("metadata", JSON().with_variant(JSONB, "postgresql"), nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utc_now, nullable=False)
 
     emission_factor = relationship("EmissionFactor")
@@ -93,12 +95,12 @@ class AuditLog(Base):
 
     __tablename__ = "audit_logs"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     actor_id = Column(String(100), nullable=True)
     action = Column(String(100), nullable=False)
     resource_type = Column(String(50), nullable=False)
     resource_id = Column(String(100), nullable=True)
-    details = Column(JSONB, nullable=True)
+    details = Column(JSON().with_variant(JSONB, "postgresql"), nullable=True)
     ip_address = Column(String(45), nullable=True)
     user_agent = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), default=_utc_now, nullable=False)
