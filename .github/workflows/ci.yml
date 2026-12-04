@@ -60,8 +60,14 @@ jobs:
       - name: Run platform scientific, data-quality, and security test suites
         run: |
           cd ntesis-app
-          python -m pytest backend/tests/ -q -o addopts="" -p no:cacheprovider -W default
-          python -m pytest tests/ -q -o addopts="" -p no:cacheprovider -W default
+          for suite in backend/tests/ tests/; do
+            if ! out=$(python -m pytest "${suite}" -q -o addopts="" -p no:cacheprovider -W default --tb=short 2>&1); then
+              echo "$out"
+              echo "$out" | python3 -c "import sys; [print(f'::error title=pytest::{l[:240]}') for l in sys.stdin if 'FAILED' in l or 'ERROR' in l or l.startswith('E ')]"
+              exit 1
+            fi
+            echo "$out"
+          done
 
   frontend-ci:
     runs-on: ubuntu-latest
