@@ -14,33 +14,34 @@ resource "aws_db_parameter_group" "pg15" {
 }
 
 resource "aws_db_instance" "primary" {
-  identifier                      = "${var.name_prefix}-pg"
-  engine                          = "postgres"
-  engine_version                  = "15.7"
-  instance_class                  = var.db_instance_class
-  allocated_storage               = var.db_allocated_storage
-  max_allocated_storage           = var.db_max_allocated_storage
-  storage_type                    = "gp3"
-  storage_encrypted               = true
-  kms_key_id                      = var.kms_key_arn
-  db_name                         = "nteis"
-  username                        = "nteis_admin"
-  manage_master_user_password     = true
-  multi_az                        = var.db_multi_az
-  publicly_accessible             = false
-  db_subnet_group_name            = aws_db_subnet_group.this.name
-  parameter_group_name            = aws_db_parameter_group.pg15.name
-  vpc_security_group_ids          = [var.db_security_group_id]
-  backup_retention_period         = var.environment == "prod" ? 30 : 7
-  backup_window                   = "02:00-03:00"
-  maintenance_window              = "sun:03:30-sun:04:30"
-  deletion_protection             = var.environment == "prod"
-  skip_final_snapshot             = var.environment != "prod"
-  final_snapshot_identifier       = var.environment == "prod" ? "${var.name_prefix}-final-snapshot" : null
-  copy_tags_to_snapshot           = true
-  performance_insights_enabled    = true
-  performance_insights_kms_key_id = var.kms_key_arn
-  enabled_cloudwatch_logs_exports = ["postgresql", "upgrade"]
+  identifier                          = "${var.name_prefix}-pg"
+  engine                              = "postgres"
+  engine_version                      = "15.7"
+  instance_class                      = var.db_instance_class
+  allocated_storage                   = var.db_allocated_storage
+  max_allocated_storage               = var.db_max_allocated_storage
+  storage_type                        = "gp3"
+  storage_encrypted                   = true
+  kms_key_id                          = var.kms_key_arn
+  db_name                             = "nteis"
+  username                            = "nteis_admin"
+  manage_master_user_password         = true
+  multi_az                            = var.db_multi_az
+  publicly_accessible                 = false
+  db_subnet_group_name                = aws_db_subnet_group.this.name
+  parameter_group_name                = aws_db_parameter_group.pg15.name
+  vpc_security_group_ids              = [var.db_security_group_id]
+  backup_retention_period             = var.environment == "prod" ? 30 : 7
+  backup_window                       = "02:00-03:00"
+  maintenance_window                  = "sun:03:30-sun:04:30"
+  deletion_protection                 = var.environment == "prod"
+  skip_final_snapshot                 = var.environment != "prod"
+  final_snapshot_identifier           = var.environment == "prod" ? "${var.name_prefix}-final-snapshot" : null
+  copy_tags_to_snapshot               = true
+  performance_insights_enabled        = true
+  performance_insights_kms_key_id     = var.kms_key_arn
+  iam_database_authentication_enabled = true
+  enabled_cloudwatch_logs_exports     = ["postgresql", "upgrade"]
 }
 
 resource "aws_db_instance" "read_replica" {

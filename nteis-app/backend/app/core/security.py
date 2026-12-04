@@ -1,32 +1,38 @@
 """Security utilities — authentication, tokens, password hashing."""
 
+import base64
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+import hashlib
 import re
 from typing import Any, Dict, Optional, Union
 import uuid
 
+import bcrypt
 import httpx
 import jwt
 from jwt import PyJWK
 from jwt.exceptions import InvalidTokenError as JWTError
-from passlib.context import CryptContext
 
 from app.core.config import settings
-
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 JWT_ISSUER = "nteis"
 JWT_AUDIENCE = "nteis-api"
 ALLOWED_APP_ROLES = frozenset({"administrator", "analyst", "auditor", "viewer"})
 
 
+def _prehash_password(password: str) -> bytes:
+    """SHA-256 + base64 pre-hash (44 bytes, no NUL) to avoid bcrypt 72-byte truncation."""
+    digest = hashlib.sha256(password.encode("utf-8")).digest()
+    return base64.b64encode(digest)
+
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
+    return bcrypt.checkpw(_prehash_password(plain_password), hashed_password.encode("utf-8"))
 
 
 def get_password_hash(password: str) -> str:
-    return pwd_context.hash(password)
+    return bcrypt.hashpw(_prehash_password(password), bcrypt.gensalt()).decode("utf-8")
 
 
 def create_access_token(

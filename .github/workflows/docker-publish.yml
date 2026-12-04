@@ -69,6 +69,7 @@ jobs:
         with:
           image-ref: "nteis-${{ matrix.service }}:${{ github.sha }}"
           severity: "CRITICAL,HIGH"
+          limit-severities-for-sarif: true
           ignore-unfixed: true
           exit-code: "1"
           format: "sarif"
