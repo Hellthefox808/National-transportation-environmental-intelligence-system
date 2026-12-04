@@ -3,7 +3,7 @@
 from datetime import timedelta
 
 from fastapi.testclient import TestClient
-from jose import jwt
+import jwt
 import pytest
 
 from app.core.config import Settings, settings

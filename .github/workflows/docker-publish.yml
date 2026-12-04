@@ -84,6 +84,22 @@ jobs:
           exit-code: "0"
           format: "table"
 
+      - name: Annotate image Trivy SARIF findings on failure
+        if: failure()
+        run: |
+          python3 - <<'EOF'
+          import json
+          data = json.load(open("trivy-${{ matrix.service }}.sarif"))
+          for run in data.get("runs", []):
+              for r in run.get("results", [])[:25]:
+                  loc = (r.get("locations") or [{}])[0].get("physicalLocation", {})
+                  uri = (loc.get("artifactLocation") or {}).get("uri", ".github")
+                  line = (loc.get("region") or {}).get("startLine", 1)
+                  rid = r.get("ruleId", "trivy")
+                  msg = ((r.get("message") or {}).get("text") or "").replace("\n", " ")[:240]
+                  print(f"::error file={uri},line={line},title={rid}::{msg}")
+          EOF
+
       - name: Upload image Trivy SARIF
         uses: github/codeql-action/upload-sarif@v3
         if: always()

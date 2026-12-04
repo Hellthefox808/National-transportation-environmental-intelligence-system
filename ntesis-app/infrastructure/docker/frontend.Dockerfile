@@ -1,6 +1,6 @@
 # NTEIS Frontend Dockerfile — Multi-stage build
 # Stage 1: Build
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 
 WORKDIR /app
 
@@ -11,7 +11,11 @@ COPY frontend/ .
 RUN npm run build
 
 # Stage 2: Runtime with nginx
-FROM nginx:alpine AS runtime
+FROM nginx:1.27-alpine AS runtime
+
+RUN apk upgrade --no-cache \
+    && addgroup -g 999 -S nteis \
+    && adduser -S -u 999 -G nteis nteis
 
 # Copy built assets
 COPY --from=builder /app/.next /usr/share/nginx/html
@@ -19,16 +23,15 @@ COPY --from=builder /app/.next /usr/share/nginx/html
 # Copy nginx config
 COPY infrastructure/docker/nginx.conf /etc/nginx/conf.d/default.conf
 
-# Create non-root user
-RUN groupadd -g 999 nteis && \
-    useradd -r -u 999 -g nteis -s /sbin/nologin -c "NTEIS frontend user" nteis
-
 RUN chown -R nteis:nteis /usr/share/nginx/html \
     && chown -R nteis:nteis /var/cache/nginx \
     && chown -R nteis:nteis /var/log/nginx \
     && chown -R nteis:nteis /etc/nginx/conf.d
 
 USER nteis
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -q --spider http://127.0.0.1:80/ || exit 1
 
 EXPOSE 80
 

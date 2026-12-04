@@ -26,13 +26,23 @@ FROM python:3.11-slim AS runtime
 WORKDIR /app
 
 # Install runtime dependencies only
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get dist-upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
     libpq5 \
     curl \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    /usr/local/lib/python*/ensurepip \
+    /usr/local/lib/python*/site-packages/pip* \
+    /usr/local/lib/python*/site-packages/setuptools* \
+    /usr/local/lib/python*/site-packages/wheel* \
+    /usr/local/bin/pip*
 
 # Copy virtual environment from builder
 COPY --from=builder /opt/venv /opt/venv
+RUN rm -rf /opt/venv/lib/python*/site-packages/pip* \
+    /opt/venv/lib/python*/site-packages/setuptools* \
+    /opt/venv/lib/python*/site-packages/wheel* \
+    /opt/venv/bin/pip*
 ENV PATH="/opt/venv/bin:$PATH"
 
 # Create non-root user

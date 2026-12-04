@@ -20,7 +20,7 @@ FROM python:3.11-slim AS runtime
 
 WORKDIR /app
 
-RUN apt-get update && apt-get upgrade -y --no-install-recommends \
+RUN apt-get update && apt-get dist-upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
     libpq5 \
     && rm -rf /var/lib/apt/lists/* \
@@ -33,6 +33,10 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && useradd -r -u 999 -g nteis -s /sbin/nologin -c "NTEIS service user" nteis
 
 COPY --from=builder /opt/venv /opt/venv
+RUN rm -rf /opt/venv/lib/python*/site-packages/pip* \
+    /opt/venv/lib/python*/site-packages/setuptools* \
+    /opt/venv/lib/python*/site-packages/wheel* \
+    /opt/venv/bin/pip*
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
