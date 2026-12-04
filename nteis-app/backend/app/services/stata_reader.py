@@ -50,13 +50,16 @@ class StataReader:
             raise FileNotFoundError(f"Stata file not found: {filename}")
         try:
             if limit is not None and limit > 0:
-                with pd.read_stata(
+                reader = pd.read_stata(
                     file_path,
                     convert_categoricals=False,
                     chunksize=limit,
-                ) as reader:
-                    return next(reader)
-            return pd.read_stata(file_path, convert_categoricals=False)
+                )
+                with reader:  # type: ignore[attr-defined]
+                    return next(reader)  # type: ignore[arg-type]
+            result = pd.read_stata(file_path, convert_categoricals=False)
+            assert isinstance(result, pd.DataFrame)
+            return result
         except StopIteration:
             return pd.DataFrame()
         except Exception as exc:

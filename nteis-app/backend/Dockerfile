@@ -13,7 +13,7 @@ RUN python -m venv $VIRTUAL_ENV
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip \
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel \
     && pip install --no-cache-dir -r requirements.txt
 
 FROM python:3.11-slim AS runtime
@@ -24,6 +24,11 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends \
     libpq5 \
     && rm -rf /var/lib/apt/lists/* \
+    /usr/local/lib/python*/ensurepip \
+    /usr/local/lib/python*/site-packages/pip* \
+    /usr/local/lib/python*/site-packages/setuptools* \
+    /usr/local/lib/python*/site-packages/wheel* \
+    /usr/local/bin/pip* \
     && groupadd -g 999 nteis \
     && useradd -r -u 999 -g nteis -s /sbin/nologin -c "NTEIS service user" nteis
 

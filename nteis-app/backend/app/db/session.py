@@ -42,6 +42,7 @@ def SessionLocal():
     """Return a bound SQLAlchemy Session initialized lazily."""
     if _session_factory is None:
         get_engine()
+    assert _session_factory is not None
     return _session_factory()
 
 

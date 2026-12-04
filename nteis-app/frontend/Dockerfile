@@ -21,6 +21,12 @@ ENV NODE_ENV=production \
     HOSTNAME=0.0.0.0
 
 RUN apk upgrade --no-cache \
+    && rm -rf /usr/local/lib/node_modules/npm \
+    /usr/local/lib/node_modules/corepack \
+    /usr/local/bin/npm \
+    /usr/local/bin/npx \
+    /usr/local/bin/corepack \
+    /opt/yarn* \
     && addgroup -g 1001 -S nodejs \
     && adduser -S nextjs -u 1001 -G nodejs
 

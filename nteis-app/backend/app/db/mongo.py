@@ -107,7 +107,7 @@ class MongoMetadataClient:
         import pymongo
 
         if cls._client is None:
-            uri = settings.MONGODB_URI.strip()
+            uri = (settings.MONGODB_URI or "").strip()
             use_tls = uri.startswith("mongodb+srv://") or not settings.is_development
             cls._client = pymongo.MongoClient(
                 uri,
