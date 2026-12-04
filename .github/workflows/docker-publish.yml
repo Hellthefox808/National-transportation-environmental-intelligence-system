@@ -65,7 +65,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
       - name: Scan built image with Trivy
-        uses: aquasecurity/trivy-action@v0.35.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: "nteis-${{ matrix.service }}:${{ github.sha }}"
           severity: "CRITICAL,HIGH"
@@ -77,7 +77,7 @@ jobs:
 
       - name: Print image Trivy table on failure
         if: failure()
-        uses: aquasecurity/trivy-action@v0.35.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: "nteis-${{ matrix.service }}:${{ github.sha }}"
           severity: "CRITICAL,HIGH"
