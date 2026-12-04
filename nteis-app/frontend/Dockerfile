@@ -20,7 +20,8 @@ ENV NODE_ENV=production \
     PORT=3000 \
     HOSTNAME=0.0.0.0
 
-RUN addgroup -g 1001 -S nodejs \
+RUN apk upgrade --no-cache \
+    && addgroup -g 1001 -S nodejs \
     && adduser -S nextjs -u 1001 -G nodejs
 
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./

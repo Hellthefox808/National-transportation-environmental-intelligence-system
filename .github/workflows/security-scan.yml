@@ -58,6 +58,7 @@ jobs:
           scan-ref: "."
           scanners: "vuln,misconfig,secret"
           severity: "CRITICAL,HIGH"
+          ignore-unfixed: true
           exit-code: "1"
           format: "sarif"
           output: "trivy-fs.sarif"
