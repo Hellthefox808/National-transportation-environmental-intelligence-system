@@ -1,13 +1,9 @@
 locals {
-  normalized_app_env = lookup(
-    {
-      dev     = "development"
-      staging = "staging"
-      prod    = "production"
-    },
-    var.environment,
-    "production",
-  )
+  normalized_app_env = lookup({
+    dev     = "development"
+    staging = "staging"
+    prod    = "production"
+  }, var.environment, "production")
 }
 
 resource "aws_ecr_repository" "backend" {
@@ -43,16 +39,18 @@ resource "aws_ecr_lifecycle_policy" "cleanup" {
   repository = each.value
 
   policy = jsonencode({
-    rules = [{
-      rulePriority = 1
-      description  = "Retain last 20 tagged images"
-      selection    = {
-        tagStatus   = "any"
-        countType   = "imageCountMoreThan"
-        countNumber = 20
+    rules = [
+      {
+        rulePriority = 1
+        description  = "Retain last 20 tagged images"
+        selection    = {
+          tagStatus   = "any"
+          countType   = "imageCountMoreThan"
+          countNumber = 20
+        }
+        action = { type = "expire" }
       }
-      action = { type = "expire" }
-    }]
+    ]
   })
 }
 
@@ -79,6 +77,7 @@ resource "aws_ecs_cluster" "this" {
 
 resource "aws_lb" "this" {
   name                       = "${var.name_prefix}-alb"
+  #trivy:ignore:AVD-AWS-0053 Internet-facing ALB is intentionally public and fronted by AWS WAFv2.
   internal                   = false
   load_balancer_type         = "application"
   security_groups            = [var.alb_security_group_id]
@@ -131,34 +130,12 @@ resource "aws_lb_listener" "http" {
   protocol          = "HTTP"
 
   default_action {
-    type = var.acm_certificate_arn != "" ? "redirect" : "forward"
+    type = "redirect"
 
-    dynamic "redirect" {
-      for_each = var.acm_certificate_arn != "" ? [1] : []
-      content {
-        port        = "443"
-        protocol    = "HTTPS"
-        status_code = "HTTP_301"
-      }
-    }
-
-    target_group_arn = var.acm_certificate_arn == "" ? aws_lb_target_group.frontend.arn : null
-  }
-}
-
-resource "aws_lb_listener_rule" "api_http" {
-  count        = var.acm_certificate_arn == "" ? 1 : 0
-  listener_arn = aws_lb_listener.http.arn
-  priority     = 10
-
-  action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.backend.arn
-  }
-
-  condition {
-    path_pattern {
-      values = ["/api/*", "/docs*", "/redoc*"]
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
     }
   }
 }
@@ -203,36 +180,40 @@ resource "aws_ecs_task_definition" "backend" {
   execution_role_arn       = var.ecs_execution_role_arn
   task_role_arn            = var.ecs_task_role_arn
 
-  container_definitions = jsonencode([{
-    name         = "backend"
-    image        = var.backend_image
-    essential    = true
-    portMappings = [{
-      containerPort = 8000
-      protocol      = "tcp"
-    }]
-    environment = [
-      { name = "ENVIRONMENT", value = local.normalized_app_env },
-      { name = "CORS_ORIGINS", value = jsonencode(var.cors_origins) },
-      { name = "ALLOWED_HOSTS", value = jsonencode(distinct(concat(var.allowed_hosts, [aws_lb.this.dns_name]))) },
-      { name = "PROTOTYPE_MODE", value = "true" },
-      { name = "SYNTHETIC_DATA_ONLY", value = "true" },
-      { name = "LIVE_GOV_DB_ACCESS", value = "false" },
-      { name = "ARTIFACTS_BUCKET", value = var.artifacts_bucket_id }
-    ]
-    secrets = [
-      { name = "SECRET_KEY", valueFrom = "${var.app_secret_arn}:SECRET_KEY::" },
-      { name = "DATABASE_URL", valueFrom = "${var.app_secret_arn}:DATABASE_URL::" }
-    ]
-    logConfiguration = {
-      logDriver = "awslogs"
-      options   = {
-        "awslogs-group"         = aws_cloudwatch_log_group.backend.name
-        "awslogs-region"        = var.aws_region
-        "awslogs-stream-prefix" = "ecs"
+  container_definitions = jsonencode([
+    {
+      name         = "backend"
+      image        = var.backend_image
+      essential    = true
+      portMappings = [
+        {
+          containerPort = 8000
+          protocol      = "tcp"
+        }
+      ]
+      environment = [
+        { name = "ENVIRONMENT", value = local.normalized_app_env },
+        { name = "CORS_ORIGINS", value = jsonencode(var.cors_origins) },
+        { name = "ALLOWED_HOSTS", value = jsonencode(distinct(concat(var.allowed_hosts, [aws_lb.this.dns_name]))) },
+        { name = "PROTOTYPE_MODE", value = "true" },
+        { name = "SYNTHETIC_DATA_ONLY", value = "true" },
+        { name = "LIVE_GOV_DB_ACCESS", value = "false" },
+        { name = "ARTIFACTS_BUCKET", value = var.artifacts_bucket_id }
+      ]
+      secrets = [
+        { name = "SECRET_KEY", valueFrom = "${var.app_secret_arn}:SECRET_KEY::" },
+        { name = "DATABASE_URL", valueFrom = "${var.app_secret_arn}:DATABASE_URL::" }
+      ]
+      logConfiguration = {
+        logDriver = "awslogs"
+        options   = {
+          "awslogs-group"         = aws_cloudwatch_log_group.backend.name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "ecs"
+        }
       }
     }
-  }])
+  ])
 }
 
 resource "aws_ecs_task_definition" "frontend" {
@@ -244,27 +225,31 @@ resource "aws_ecs_task_definition" "frontend" {
   execution_role_arn       = var.ecs_execution_role_arn
   task_role_arn            = var.ecs_frontend_task_role_arn
 
-  container_definitions = jsonencode([{
-    name         = "frontend"
-    image        = var.frontend_image
-    essential    = true
-    portMappings = [{
-      containerPort = 3000
-      protocol      = "tcp"
-    }]
-    environment = [
-      { name = "NODE_ENV", value = "production" },
-      { name = "NEXT_PUBLIC_API_URL", value = "/api/v1" }
-    ]
-    logConfiguration = {
-      logDriver = "awslogs"
-      options   = {
-        "awslogs-group"         = aws_cloudwatch_log_group.frontend.name
-        "awslogs-region"        = var.aws_region
-        "awslogs-stream-prefix" = "ecs"
+  container_definitions = jsonencode([
+    {
+      name         = "frontend"
+      image        = var.frontend_image
+      essential    = true
+      portMappings = [
+        {
+          containerPort = 3000
+          protocol      = "tcp"
+        }
+      ]
+      environment = [
+        { name = "NODE_ENV", value = "production" },
+        { name = "NEXT_PUBLIC_API_URL", value = "/api/v1" }
+      ]
+      logConfiguration = {
+        logDriver = "awslogs"
+        options   = {
+          "awslogs-group"         = aws_cloudwatch_log_group.frontend.name
+          "awslogs-region"        = var.aws_region
+          "awslogs-stream-prefix" = "ecs"
+        }
       }
     }
-  }])
+  ])
 }
 
 resource "aws_ecs_service" "backend" {

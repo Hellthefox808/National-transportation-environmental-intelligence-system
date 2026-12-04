@@ -54,8 +54,14 @@ CREATE TABLE IF NOT EXISTS public.emission_records (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.emission_factors
+    ALTER COLUMN created_at SET DEFAULT now();
+
 ALTER TABLE public.emission_records
-    ADD COLUMN IF NOT EXISTS owner_user_id uuid;
+    ADD COLUMN IF NOT EXISTS owner_user_id uuid,
+    ALTER COLUMN calculation_timestamp SET DEFAULT now(),
+    ALTER COLUMN quality_validation_status SET DEFAULT 'pending',
+    ALTER COLUMN created_at SET DEFAULT now();
 
 CREATE INDEX IF NOT EXISTS ix_emission_records_transport_mode
     ON public.emission_records (transport_mode);

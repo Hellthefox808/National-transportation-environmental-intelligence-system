@@ -66,7 +66,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
           cache: "npm"
           cache-dependency-path: nteis-app/frontend/package-lock.json
 
@@ -133,11 +133,15 @@ jobs:
           with engine.begin() as conn:
               for sql_file in sql_files:
                   conn.exec_driver_sql(sql_file.read_text(encoding='utf-8'))
-          for aux_sql in ('../../supabase/seed.sql', '../../supabase/tests/rls_policy_test.sql'):
+          for aux_sql in ('../../supabase/seed.sql',):
               p = Path(aux_sql)
               assert p.exists(), f'Missing {aux_sql}'
               with engine.begin() as conn:
                   conn.exec_driver_sql(p.read_text(encoding='utf-8'))
+          rls_test = Path('../../supabase/tests/rls_policy_test.sql')
+          assert rls_test.exists(), f'Missing {rls_test}'
+          with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as conn:
+              conn.exec_driver_sql(rls_test.read_text(encoding='utf-8'))
           print('Schema, seed & Supabase RLS test verification passed:', sorted(tables))
           "
 

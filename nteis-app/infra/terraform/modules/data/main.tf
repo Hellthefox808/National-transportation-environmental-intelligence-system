@@ -39,6 +39,7 @@ resource "aws_db_instance" "primary" {
   final_snapshot_identifier       = var.environment == "prod" ? "${var.name_prefix}-final-snapshot" : null
   copy_tags_to_snapshot           = true
   performance_insights_enabled    = true
+  performance_insights_kms_key_id = var.kms_key_arn
   enabled_cloudwatch_logs_exports = ["postgresql", "upgrade"]
 }
 
@@ -131,20 +132,22 @@ resource "aws_s3_bucket_policy" "artifacts_tls" {
 
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = [{
-      Sid       = "EnforceTLSRequestsOnly"
-      Effect    = "Deny"
-      Principal = "*"
-      Action    = "s3:*"
-      Resource  = [
-        aws_s3_bucket.artifacts.arn,
-        "${aws_s3_bucket.artifacts.arn}/*"
-      ]
-      Condition = {
-        Bool = {
-          "aws:SecureTransport" = "false"
+    Statement = [
+      {
+        Sid       = "EnforceTLSRequestsOnly"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:*"
+        Resource  = [
+          aws_s3_bucket.artifacts.arn,
+          "${aws_s3_bucket.artifacts.arn}/*"
+        ]
+        Condition = {
+          Bool = {
+            "aws:SecureTransport" = "false"
+          }
         }
       }
-    }]
+    ]
   })
 }

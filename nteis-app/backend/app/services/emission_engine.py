@@ -259,4 +259,4 @@ class EmissionEngine:
         )
 
 
-__all__ = ["EmissionEngine", "CalculationResult", "ProvenanceClass"]
+__all__ = ["EmissionEngine", "CalculationResult"]

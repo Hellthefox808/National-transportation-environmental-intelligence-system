@@ -93,19 +93,31 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
+      - name: Evaluate optional ECR mirror configuration
+        id: ecr_gate
+        if: github.event_name != 'pull_request' && vars.ECR_REGISTRY != ''
+        env:
+          AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+        run: |
+          if [ -n "${AWS_DEPLOY_ROLE_ARN}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Configure AWS credentials for optional ECR mirror
-        if: github.event_name != 'pull_request' && vars.ECR_REGISTRY != '' && secrets.AWS_DEPLOY_ROLE_ARN != ''
+        if: steps.ecr_gate.outputs.enabled == 'true'
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'ap-south-1' }}
 
       - name: Log in to Amazon ECR (optional)
-        if: github.event_name != 'pull_request' && vars.ECR_REGISTRY != '' && secrets.AWS_DEPLOY_ROLE_ARN != ''
+        if: steps.ecr_gate.outputs.enabled == 'true'
         uses: aws-actions/amazon-ecr-login@v2
 
       - name: Push immutable image tags to ECR staging and prod repositories
-        if: github.event_name != 'pull_request' && vars.ECR_REGISTRY != '' && secrets.AWS_DEPLOY_ROLE_ARN != ''
+        if: steps.ecr_gate.outputs.enabled == 'true'
         run: |
           TAG="sha-${GITHUB_SHA}"
           for ENV_SHORT in staging prod; do

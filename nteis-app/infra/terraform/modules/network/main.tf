@@ -158,6 +158,7 @@ resource "aws_security_group" "alb" {
     from_port   = 443
     to_port     = 443
     protocol    = "tcp"
+    #trivy:ignore:AVD-AWS-0107 Public internet ingress required for WAFv2-fronted HTTPS ALB.
     cidr_blocks = ["0.0.0.0/0"]
   }
 
@@ -166,6 +167,7 @@ resource "aws_security_group" "alb" {
     from_port   = 80
     to_port     = 80
     protocol    = "tcp"
+    #trivy:ignore:AVD-AWS-0107 HTTP listener strictly 301-redirects to HTTPS.
     cidr_blocks = ["0.0.0.0/0"]
   }
 
@@ -204,6 +206,7 @@ resource "aws_security_group" "app" {
     from_port   = 443
     to_port     = 443
     protocol    = "tcp"
+    #trivy:ignore:AVD-AWS-0104 ECS Fargate requires TLS egress to AWS endpoints and Supabase.
     cidr_blocks = ["0.0.0.0/0"]
   }
 

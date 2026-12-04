@@ -7,7 +7,9 @@ from typing import Any, Dict, Optional, Union
 import uuid
 
 import httpx
-from jose import JWTError, jwt
+import jwt
+from jwt import PyJWK
+from jwt.exceptions import InvalidTokenError as JWTError
 from passlib.context import CryptContext
 
 from app.core.config import settings
@@ -60,11 +62,7 @@ def decode_token(token: str) -> Optional[Dict[str, Any]]:
             algorithms=["HS256"],
             issuer=JWT_ISSUER,
             audience=JWT_AUDIENCE,
-            options={
-                "require_exp": True,
-                "require_sub": True,
-                "require_iat": True,
-            },
+            options={"require": ["exp", "sub", "iat"]},
         )
         if payload.get("type") != "access":
             return None
@@ -99,7 +97,7 @@ def decode_external_token(token: str) -> Optional[Dict[str, Any]]:
                 settings.SUPABASE_JWT_SECRET,
                 algorithms=["HS256"],
                 audience="authenticated",
-                options={"require_exp": True, "require_sub": True},
+                options={"require": ["exp", "sub"]},
             )
             return {
                 "username": str(payload.get("email") or payload.get("sub")),
@@ -117,12 +115,23 @@ def decode_external_token(token: str) -> Optional[Dict[str, Any]]:
         return None
     try:
         jwks = _fetch_jwks(jwks_url)
+        header = jwt.get_unverified_header(token)
+        kid = header.get("kid")
+        keys = jwks.get("keys", []) if isinstance(jwks, dict) else []
+        key_dict = (
+            next((k for k in keys if k.get("kid") == kid), None)
+            if kid
+            else (keys[0] if len(keys) == 1 else None)
+        )
+        if key_dict is None:
+            return None
+        signing_key = PyJWK.from_dict(key_dict).key
         payload = jwt.decode(
             token,
-            jwks,
+            signing_key,
             algorithms=["RS256", "ES256"],
             audience="authenticated",
-            options={"require_exp": True, "require_sub": True},
+            options={"require": ["exp", "sub"]},
         )
         return {
             "username": str(payload.get("email") or payload.get("sub")),

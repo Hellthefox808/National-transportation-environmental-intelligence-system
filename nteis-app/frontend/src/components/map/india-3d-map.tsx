@@ -155,7 +155,7 @@ export function India3DMap({ compact = false }: India3DMapProps) {
       return
     }
 
-    const emptyCollection = { type: "FeatureCollection", features: [] } as const
+    const emptyCollection = { type: "FeatureCollection" as const, features: [] }
 
     const map = new maplibregl.Map({
       container,
@@ -166,7 +166,7 @@ export function India3DMap({ compact = false }: India3DMapProps) {
       maxPitch: 68,
       minZoom: 3.1,
       maxZoom: 11,
-      antialias: true,
+      canvasContextAttributes: { antialias: true },
       style: {
         version: 8,
         name: "NTEIS Spatial India 3D",
