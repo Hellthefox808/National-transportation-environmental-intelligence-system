@@ -30,7 +30,7 @@ jobs:
         run: |
           cd nteis-app/backend
           pip install -r requirements.txt
-          pip install flake8 black mypy pytest pytest-asyncio httpx
+          pip install flake8 black mypy pytest pytest-asyncio httpx jsonschema
 
       - name: Verify dependency integrity
         run: pip check
