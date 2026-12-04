@@ -62,7 +62,8 @@ def _check_auth_rate_limit(client_ip: str) -> None:
 def get_current_user(token: str = Depends(oauth2_scheme)):
     payload = decode_token(token)
     if payload is not None:
-        username: str = payload.get("sub")
+        sub_val = payload.get("sub")
+        username = str(sub_val) if sub_val is not None else ""
         if settings.PROTOTYPE_MODE and not settings.is_production and username in USERS_DB:
             user = USERS_DB[username]
             return {"username": user["username"], "role": user["role"]}

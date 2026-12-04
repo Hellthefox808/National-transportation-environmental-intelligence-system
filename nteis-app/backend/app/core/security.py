@@ -125,10 +125,10 @@ def decode_external_token(token: str) -> Optional[Dict[str, Any]]:
         )
         if key_dict is None:
             return None
-        signing_key = PyJWK.from_dict(key_dict).key
+        signing_jwk = PyJWK.from_dict(key_dict)
         payload = jwt.decode(
             token,
-            signing_key,
+            signing_jwk,
             algorithms=["RS256", "ES256"],
             audience="authenticated",
             options={"require": ["exp", "sub"]},

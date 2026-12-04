@@ -118,32 +118,24 @@ jobs:
       - name: Run Alembic and Supabase SQL migrations and verify schema
         env:
           DATABASE_URL: postgresql+psycopg://nteis:nteis_ci_ephemeral_password@localhost:5432/nteis
+          PGPASSWORD: nteis_ci_ephemeral_password
         run: |
           cd nteis-app/backend
           alembic upgrade head
           python -c "
           import os, sqlalchemy as sa
-          from pathlib import Path
           engine = sa.create_engine(os.environ['DATABASE_URL'])
           tables = set(sa.inspect(engine).get_table_names())
           for t in ('emission_factors', 'emission_records', 'audit_logs', 'alembic_version'):
               assert t in tables, f'Missing table: {t}'
-          sql_files = sorted(Path('../../supabase/migrations').glob('*.sql'))
-          assert sql_files, 'Expected Supabase SQL migrations'
-          with engine.begin() as conn:
-              for sql_file in sql_files:
-                  conn.exec_driver_sql(sql_file.read_text(encoding='utf-8'))
-          for aux_sql in ('../../supabase/seed.sql',):
-              p = Path(aux_sql)
-              assert p.exists(), f'Missing {aux_sql}'
-              with engine.begin() as conn:
-                  conn.exec_driver_sql(p.read_text(encoding='utf-8'))
-          rls_test = Path('../../supabase/tests/rls_policy_test.sql')
-          assert rls_test.exists(), f'Missing {rls_test}'
-          with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as conn:
-              conn.exec_driver_sql(rls_test.read_text(encoding='utf-8'))
-          print('Schema, seed & Supabase RLS test verification passed:', sorted(tables))
+          print('Alembic tables verified:', sorted(tables))
           "
+          command -v psql >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client)
+          for sql_file in ../../supabase/migrations/*.sql ../../supabase/seed.sql ../../supabase/tests/rls_policy_test.sql; do
+            echo "Executing ${sql_file}..."
+            psql -h localhost -U nteis -d nteis -v ON_ERROR_STOP=1 -f "${sql_file}"
+          done
+          echo "Schema, seed & Supabase RLS test verification passed."
 
   data-quality:
     runs-on: ubuntu-latest
@@ -186,6 +178,6 @@ jobs:
       - name: Terraform format and validate
         working-directory: nteis-app/infra/terraform
         run: |
-          terraform fmt -check -recursive
+          terraform fmt -check -recursive -diff
           terraform init -backend=false
           terraform validate

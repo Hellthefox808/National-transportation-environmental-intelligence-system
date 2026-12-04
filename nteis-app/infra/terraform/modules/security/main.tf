@@ -6,7 +6,7 @@ resource "aws_kms_key" "this" {
   enable_key_rotation     = true
 
   policy = jsonencode({
-    Version   = "2012-10-17"
+    Version = "2012-10-17"
     Statement = [
       {
         Sid       = "EnableRootAccountAdministration"
@@ -19,14 +19,14 @@ resource "aws_kms_key" "this" {
         Sid       = "AllowCloudWatchLogsEncryption"
         Effect    = "Allow"
         Principal = { Service = "logs.${var.aws_region}.amazonaws.com" }
-        Action    = [
+        Action = [
           "kms:Encrypt*",
           "kms:Decrypt*",
           "kms:ReEncrypt*",
           "kms:GenerateDataKey*",
           "kms:Describe*"
         ]
-        Resource  = "*"
+        Resource = "*"
         Condition = {
           ArnLike = {
             "kms:EncryptionContext:aws:logs:arn" = "arn:aws:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/ecs/${var.name_prefix}/*"
@@ -37,7 +37,7 @@ resource "aws_kms_key" "this" {
         Sid       = "AllowCloudWatchAndSnsServiceUsage"
         Effect    = "Allow"
         Principal = { Service = ["cloudwatch.amazonaws.com", "sns.amazonaws.com"] }
-        Action    = [
+        Action = [
           "kms:Decrypt",
           "kms:GenerateDataKey*"
         ]
@@ -63,7 +63,7 @@ resource "aws_iam_role" "ecs_execution" {
   name = "${var.name_prefix}-ecs-exec-role"
 
   assume_role_policy = jsonencode({
-    Version   = "2012-10-17"
+    Version = "2012-10-17"
     Statement = [
       {
         Effect    = "Allow"
@@ -84,7 +84,7 @@ resource "aws_iam_role_policy" "ecs_execution_secrets" {
   role = aws_iam_role.ecs_execution.id
 
   policy = jsonencode({
-    Version   = "2012-10-17"
+    Version = "2012-10-17"
     Statement = [
       {
         Effect   = "Allow"
@@ -104,7 +104,7 @@ resource "aws_iam_role" "ecs_task" {
   name = "${var.name_prefix}-ecs-task-role"
 
   assume_role_policy = jsonencode({
-    Version   = "2012-10-17"
+    Version = "2012-10-17"
     Statement = [
       {
         Effect    = "Allow"
@@ -120,7 +120,7 @@ resource "aws_iam_role" "ecs_frontend_task" {
   name = "${var.name_prefix}-ecs-frontend-task-role"
 
   assume_role_policy = jsonencode({
-    Version   = "2012-10-17"
+    Version = "2012-10-17"
     Statement = [
       {
         Effect    = "Allow"
@@ -187,6 +187,28 @@ resource "aws_wafv2_web_acl" "alb" {
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "${var.name_prefix}-sqli-rules"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  rule {
+    name     = "aws-known-bad-inputs"
+    priority = 17
+
+    override_action {
+      none {}
+    }
+
+    statement {
+      managed_rule_group_statement {
+        name        = "AWSManagedRulesKnownBadInputsRuleSet"
+        vendor_name = "AWS"
+      }
+    }
+
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "${var.name_prefix}-known-bad-inputs"
       sampled_requests_enabled   = true
     }
   }

@@ -43,7 +43,7 @@ resource "aws_ecr_lifecycle_policy" "cleanup" {
       {
         rulePriority = 1
         description  = "Retain last 20 tagged images"
-        selection    = {
+        selection = {
           tagStatus   = "any"
           countType   = "imageCountMoreThan"
           countNumber = 20
@@ -75,9 +75,10 @@ resource "aws_ecs_cluster" "this" {
   }
 }
 
+# Internet-facing ALB is intentionally public and fronted by AWS WAFv2.
+#trivy:ignore:AVD-AWS-0053
 resource "aws_lb" "this" {
   name                       = "${var.name_prefix}-alb"
-  #trivy:ignore:AVD-AWS-0053 Internet-facing ALB is intentionally public and fronted by AWS WAFv2.
   internal                   = false
   load_balancer_type         = "application"
   security_groups            = [var.alb_security_group_id]
@@ -182,9 +183,9 @@ resource "aws_ecs_task_definition" "backend" {
 
   container_definitions = jsonencode([
     {
-      name         = "backend"
-      image        = var.backend_image
-      essential    = true
+      name      = "backend"
+      image     = var.backend_image
+      essential = true
       portMappings = [
         {
           containerPort = 8000
@@ -206,7 +207,7 @@ resource "aws_ecs_task_definition" "backend" {
       ]
       logConfiguration = {
         logDriver = "awslogs"
-        options   = {
+        options = {
           "awslogs-group"         = aws_cloudwatch_log_group.backend.name
           "awslogs-region"        = var.aws_region
           "awslogs-stream-prefix" = "ecs"
@@ -227,9 +228,9 @@ resource "aws_ecs_task_definition" "frontend" {
 
   container_definitions = jsonencode([
     {
-      name         = "frontend"
-      image        = var.frontend_image
-      essential    = true
+      name      = "frontend"
+      image     = var.frontend_image
+      essential = true
       portMappings = [
         {
           containerPort = 3000
@@ -242,7 +243,7 @@ resource "aws_ecs_task_definition" "frontend" {
       ]
       logConfiguration = {
         logDriver = "awslogs"
-        options   = {
+        options = {
           "awslogs-group"         = aws_cloudwatch_log_group.frontend.name
           "awslogs-region"        = var.aws_region
           "awslogs-stream-prefix" = "ecs"

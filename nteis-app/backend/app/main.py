@@ -4,6 +4,7 @@ import json
 import logging
 from threading import Lock
 import time
+from typing import Any, Dict
 import uuid
 
 from fastapi import FastAPI, Request, Response
@@ -20,7 +21,7 @@ if not logger.handlers:
 logger.setLevel(getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO))
 
 _metrics_lock = Lock()
-_metrics = {
+_metrics: Dict[str, Any] = {
     "requests_total": 0,
     "requests_5xx_total": 0,
     "latency_ms_sum": 0.0,

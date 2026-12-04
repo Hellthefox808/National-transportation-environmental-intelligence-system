@@ -131,14 +131,14 @@ resource "aws_s3_bucket_policy" "artifacts_tls" {
   depends_on = [aws_s3_bucket_public_access_block.artifacts]
 
   policy = jsonencode({
-    Version   = "2012-10-17"
+    Version = "2012-10-17"
     Statement = [
       {
         Sid       = "EnforceTLSRequestsOnly"
         Effect    = "Deny"
         Principal = "*"
         Action    = "s3:*"
-        Resource  = [
+        Resource = [
           aws_s3_bucket.artifacts.arn,
           "${aws_s3_bucket.artifacts.arn}/*"
         ]
