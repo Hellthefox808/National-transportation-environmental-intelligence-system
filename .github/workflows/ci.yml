@@ -46,11 +46,16 @@ jobs:
           mypy app/ --ignore-missing-imports
 
       - name: Run application smoke, verification, and full API/integration tests
+        env:
+          DATABASE_URL: sqlite:///./test_ci_nteis.db
+          SECRET_KEY: ci-ephemeral-test-secret-key-min-32-chars-only
+          ENVIRONMENT: development
         run: |
           cd nteis-app/backend
           python -m tests.test_smoke
           python -m tests.test_verification
           python -m pytest tests/ -v -p no:cacheprovider
+          rm -f test_ci_nteis.db
 
       - name: Run platform scientific, data-quality, and security test suites
         run: |
