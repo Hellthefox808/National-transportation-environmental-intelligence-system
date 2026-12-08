@@ -19,15 +19,15 @@
   --ease-spring: cubic-bezier(0.34, 1.36, 0.64, 1);
 
   /* Light Spatial Palette */
-  --spatial-bg: #f4f4f1;
-  --spatial-bg-elevated: #fafaf8;
-  --spatial-ink: #121519;
-  --spatial-ink-secondary: #434b54;
-  --spatial-ink-muted: #5d6671;
+  --spatial-bg: #f3f6f5;
+  --spatial-bg-elevated: #fbfcfc;
+  --spatial-ink: #0f1419;
+  --spatial-ink-secondary: #3f4852;
+  --spatial-ink-muted: #5b6570;
   --spatial-accent: #0f766e;
   --spatial-accent-strong: #0d5e58;
-  --spatial-accent-soft: rgba(15, 118, 110, 0.1);
-  --spatial-border-subtle: rgba(18, 21, 25, 0.08);
+  --spatial-accent-soft: rgba(15, 118, 110, 0.11);
+  --spatial-border-subtle: rgba(15, 23, 42, 0.08);
 
   /* Material 01 — Ambient Glass */
   --mat-ambient-bg: rgba(255, 255, 255, 0.52);
@@ -72,15 +72,15 @@
 }
 
 [data-theme="dark"] {
-  --spatial-bg: #0c0e12;
-  --spatial-bg-elevated: #141820;
-  --spatial-ink: #f2f4f7;
-  --spatial-ink-secondary: #b7c0cb;
-  --spatial-ink-muted: #8a94a2;
+  --spatial-bg: #070c13;
+  --spatial-bg-elevated: #0e1622;
+  --spatial-ink: #f1f5f9;
+  --spatial-ink-secondary: #b6c2cf;
+  --spatial-ink-muted: #8594a6;
   --spatial-accent: #2dd4bf;
   --spatial-accent-strong: #14b8a6;
-  --spatial-accent-soft: rgba(45, 212, 191, 0.12);
-  --spatial-border-subtle: rgba(255, 255, 255, 0.09);
+  --spatial-accent-soft: rgba(45, 212, 191, 0.14);
+  --spatial-border-subtle: rgba(148, 163, 184, 0.13);
 
   --mat-ambient-bg: rgba(24, 29, 38, 0.56);
   --mat-ambient-border: rgba(255, 255, 255, 0.1);
@@ -225,6 +225,29 @@
 
 .animate-spatial-enter {
   animation: spatial-enter var(--motion-spatial) var(--ease-spatial) both;
+}
+
+/* 3D Perspective Stage & Horizon Grid Helpers */
+.spatial-perspective-stage {
+  perspective: 1200px;
+  transform-style: preserve-3d;
+}
+
+.spatial-horizon-plane {
+  transform: perspective(1000px) rotateX(68deg) translateZ(-60px);
+  transform-origin: center bottom;
+  background-image:
+    linear-gradient(to right, rgba(15, 118, 110, 0.12) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 118, 110, 0.12) 1px, transparent 1px);
+  background-size: 64px 64px;
+  mask-image: radial-gradient(ellipse 75% 70% at 50% 85%, #000 10%, transparent 75%);
+  -webkit-mask-image: radial-gradient(ellipse 75% 70% at 50% 85%, #000 10%, transparent 75%);
+}
+
+[data-theme="dark"] .spatial-horizon-plane {
+  background-image:
+    linear-gradient(to right, rgba(45, 212, 191, 0.15) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(56, 189, 248, 0.13) 1px, transparent 1px);
 }
 
 /* Reduced-motion enforcement (OS or user setting) */

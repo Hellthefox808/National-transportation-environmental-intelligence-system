@@ -256,7 +256,7 @@ export default function SettingsPage() {
                   Live Government Registry Access
                 </p>
                 <p className="text-xs text-spatial-secondary">
-                  VAHAN, DGCA, and DG Shipping remain disconnected in v0.1
+                  VAHAN, DGCA, and DG Shipping remain disconnected in v0.2
                 </p>
               </div>
               <Badge variant="secondary">

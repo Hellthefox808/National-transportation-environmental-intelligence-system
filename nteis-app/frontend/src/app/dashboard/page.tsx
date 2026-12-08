@@ -1,8 +1,9 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import dynamic from "next/dynamic"
+import { animate, createScope, stagger, type Scope } from "animejs"
 import { AppShell } from "@/components/layout"
 import { useAuth } from "@/contexts/auth-context"
 import {
@@ -47,7 +48,8 @@ interface EmissionFactorRow extends Record<string, unknown> {
 
 export default function DashboardPage() {
   const { user } = useAuth()
-  const { beginProcessing, endProcessing, notify } = useExperience()
+  const { motionMode, beginProcessing, endProcessing, notify } = useExperience()
+  const kpiSectionRef = useRef<HTMLElement | null>(null)
   const [records, setRecords] = useState<EmissionRecordRow[]>([])
   const [summary, setSummary] = useState<EmissionSummaryResponse | null>(null)
   const [sampleStats, setSampleStats] = useState<{
@@ -103,6 +105,21 @@ export default function DashboardPage() {
   useEffect(() => {
     loadTelemetry(false)
   }, [loadTelemetry])
+
+  useEffect(() => {
+    if (!kpiSectionRef.current || motionMode === "reduced") return
+    const scope: Scope = createScope({ root: kpiSectionRef }).add(() => {
+      animate(".dash-kpi-card", {
+        y: [18, 0],
+        rotateX: [8, 0],
+        opacity: [0, 1],
+        duration: 540,
+        delay: stagger(65, { from: "first" }),
+        ease: "outExpo",
+      })
+    })
+    return () => scope.revert()
+  }, [motionMode])
 
   const handleGenerateSample = async () => {
     setGeneratingSample(true)
@@ -230,37 +247,44 @@ export default function DashboardPage() {
 
       {/* KPI Telemetry Strip */}
       <section
+        ref={kpiSectionRef}
         aria-label="Synthetic dataset summary"
-        className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 mb-6"
+        className="spatial-perspective-stage grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 mb-6"
       >
         {statCards.map((stat) => (
-          <Card key={stat.label} material="frosted" hover tilt>
-            <div className="flex items-center justify-between gap-2 mb-3">
-              <p className="text-xs font-semibold uppercase tracking-wider text-spatial-secondary">
-                {stat.label}
-              </p>
-              <Badge variant="secondary" className="font-mono text-[10px]">
-                {stat.tag}
-              </Badge>
-            </div>
-            <p className="text-3xl font-semibold tracking-tight text-spatial-ink tabular-nums">
-              {loading ? "–" : stat.value !== null ? formatNumber(stat.value) : "0"}
-            </p>
-            {stat.share !== null && (
-              <div className="mt-3 space-y-1.5">
-                <div className="flex justify-between text-[11px] text-spatial-muted tabular-nums">
-                  <span>Mode share</span>
-                  <span>{stat.share}%</span>
-                </div>
-                <div className="h-1.5 w-full rounded-full bg-black/5 dark:bg-white/10 overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-spatial-accent transition-all duration-spatial ease-spatial"
-                    style={{ width: `${stat.share}%` }}
-                  />
-                </div>
+          <div
+            key={stat.label}
+            className="dash-kpi-card"
+            style={{ transformStyle: "preserve-3d" }}
+          >
+            <Card material="frosted" hover tilt className="h-full">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <p className="text-xs font-semibold uppercase tracking-wider text-spatial-secondary">
+                  {stat.label}
+                </p>
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  {stat.tag}
+                </Badge>
               </div>
-            )}
-          </Card>
+              <p className="text-3xl font-semibold tracking-tight text-spatial-ink tabular-nums">
+                {loading ? "–" : stat.value !== null ? formatNumber(stat.value) : "0"}
+              </p>
+              {stat.share !== null && (
+                <div className="mt-3 space-y-1.5">
+                  <div className="flex justify-between text-[11px] text-spatial-muted tabular-nums">
+                    <span>Mode share</span>
+                    <span>{stat.share}%</span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-black/5 dark:bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-spatial-accent transition-all duration-spatial ease-spatial"
+                      style={{ width: `${stat.share}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+            </Card>
+          </div>
         ))}
       </section>
 

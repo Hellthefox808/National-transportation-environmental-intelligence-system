@@ -19,7 +19,7 @@ const jetbrainsMono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: "NTEIS — National Transportation Environmental Intelligence System",
-  description: "Prototype v0.1 — Synthetic Data Only — Not a Government System",
+  description: "Prototype v0.2 — Synthetic Data Only — Not a Government System",
 }
 
 export default function RootLayout({

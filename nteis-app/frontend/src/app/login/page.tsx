@@ -1,7 +1,8 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
+import { animate, createAnimatable, createScope, type Scope } from "animejs"
 import { useAuth } from "@/contexts/auth-context"
 import { useExperience } from "@/contexts/experience-context"
 import {
@@ -15,15 +16,7 @@ import {
 } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 
 type AuthTab = "signin" | "signup"
 type AuthChannel = "supabase" | "local"
@@ -36,11 +29,9 @@ export default function LoginPage() {
   const [providers, setProviders] = useState<AuthProvidersStatus | null>(null)
   const [prototypeAuthEnabled, setPrototypeAuthEnabled] = useState<boolean | null>(null)
 
-  // Sign-in state
   const [identifier, setIdentifier] = useState("")
   const [password, setPassword] = useState("")
 
-  // Sign-up state
   const [fullName, setFullName] = useState("")
   const [signupUsername, setSignupUsername] = useState("")
   const [signupEmail, setSignupEmail] = useState("")
@@ -51,8 +42,11 @@ export default function LoginPage() {
   const [infoNotice, setInfoNotice] = useState("")
   const [isLoading, setIsLoading] = useState(false)
 
+  const stageRef = useRef<HTMLDivElement | null>(null)
+  const prismRef = useRef<HTMLDivElement | null>(null)
+
   const { login: setAuth } = useAuth()
-  const { theme, toggleTheme, beginProcessing, endProcessing, notify } =
+  const { theme, toggleTheme, motionMode, beginProcessing, endProcessing, notify } =
     useExperience()
   const router = useRouter()
 
@@ -61,17 +55,64 @@ export default function LoginPage() {
       if (provRes.status === "fulfilled") {
         setProviders(provRes.value)
         setPrototypeAuthEnabled(provRes.value.prototype_mode)
-        if (
-          provRes.value.supabase_configured &&
-          !provRes.value.local_signup_enabled
-        ) {
+        if (provRes.value.supabase_configured && !provRes.value.local_signup_enabled) {
           setChannel("supabase")
+        } else if (!provRes.value.supabase_configured && provRes.value.prototype_mode) {
+          setChannel("local")
         }
       } else if (healthRes.status === "fulfilled") {
         setPrototypeAuthEnabled(Boolean(healthRes.value.prototype_mode))
       }
     })
   }, [])
+
+  useEffect(() => {
+    if (!stageRef.current || motionMode === "reduced") return
+    const scope: Scope = createScope({ root: stageRef }).add(() => {
+      animate(".login-reveal", {
+        y: [16, 0],
+        opacity: [0, 1],
+        scale: [0.985, 1],
+        duration: 560,
+        ease: "outExpo",
+      })
+
+      animate(".login-orbit-a", {
+        rotateZ: [0, 360],
+        duration: 24000,
+        ease: "linear",
+        loop: true,
+      })
+
+      animate(".login-orbit-b", {
+        rotateZ: [360, 0],
+        duration: 18000,
+        ease: "linear",
+        loop: true,
+      })
+
+      if (prismRef.current) {
+        const prismRig = createAnimatable(prismRef.current, {
+          rotateX: { unit: "deg", duration: 420, ease: "outCubic" },
+          rotateY: { unit: "deg", duration: 420, ease: "outCubic" },
+        })
+
+        const onPointerMove = (e: PointerEvent) => {
+          if (e.pointerType !== "mouse" || window.innerWidth < 1024) return
+          const nx = e.clientX / window.innerWidth - 0.5
+          const ny = e.clientY / window.innerHeight - 0.5
+          prismRig.rotateY(nx * 22)
+          prismRig.rotateX(-ny * 18)
+        }
+
+        window.addEventListener("pointermove", onPointerMove, { passive: true })
+        return () => window.removeEventListener("pointermove", onPointerMove)
+      }
+      return undefined
+    })
+
+    return () => scope.revert()
+  }, [motionMode])
 
   const extractDetail = (err: unknown, fallback: string): string => {
     const respDetail = (
@@ -105,8 +146,8 @@ export default function LoginPage() {
         setAuth(res.access_token, { username, role })
         notify({
           tone: "success",
-          title: "Supabase Session Authenticated",
-          message: `Signed in via Supabase JWKS as ${username} (${role}).`,
+          title: "Welcome to NTEIS",
+          message: `Signed in as ${username}.`,
         })
         router.push("/dashboard")
       } else {
@@ -127,20 +168,20 @@ export default function LoginPage() {
         })
         notify({
           tone: "success",
-          title: "Session Authenticated",
-          message: `Signed in as ${resolvedUsername} (${resolvedRole}).`,
+          title: "Welcome to NTEIS",
+          message: `Signed in as ${resolvedUsername}.`,
         })
         router.push("/dashboard")
       }
     } catch (err: unknown) {
       const detail = extractDetail(
         err,
-        "Login failed. Please verify credentials and backend availability.",
+        "Check your email and password and try again.",
       )
       setError(detail)
       notify({
         tone: "error",
-        title: "Authentication Failed",
+        title: "Sign in failed",
         message: detail,
       })
     } finally {
@@ -160,7 +201,7 @@ export default function LoginPage() {
     }
     if (signupPassword.length < 12) {
       setError(
-        "Password must be at least 12 characters with lowercase, uppercase, and digits.",
+        "Use at least 12 characters with uppercase, lowercase, and a number.",
       )
       return
     }
@@ -180,7 +221,7 @@ export default function LoginPage() {
         setInfoNotice(res.message)
         notify({
           tone: "info",
-          title: "Confirmation Required",
+          title: "Check your email",
           message: res.message,
         })
         setTab("signin")
@@ -200,19 +241,19 @@ export default function LoginPage() {
       })
       notify({
         tone: "success",
-        title: "Account Created",
-        message: `${res.message} Signed in as ${me.username}.`,
+        title: "Account created",
+        message: `Signed in as ${me.username}.`,
       })
       router.push("/dashboard")
     } catch (err: unknown) {
       const detail = extractDetail(
         err,
-        "Account creation failed. Verify password strength and provider settings.",
+        "Could not create account. Verify your details and try again.",
       )
       setError(detail)
       notify({
         tone: "error",
-        title: "Sign Up Failed",
+        title: "Sign up failed",
         message: detail,
       })
     } finally {
@@ -222,43 +263,68 @@ export default function LoginPage() {
   }
 
   const supabaseEnvConfigured = Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL)
-  const supabaseEnabled = providers
-    ? providers.supabase_configured
-    : supabaseEnvConfigured
+  const supabaseEnabled = providers ? providers.supabase_configured : supabaseEnvConfigured
   const localEnabled =
     prototypeAuthEnabled !== null ? prototypeAuthEnabled : !supabaseEnvConfigured
+  const canSwitchProviders = supabaseEnabled && localEnabled
+  const authUnavailable = !supabaseEnabled && !localEnabled
 
   return (
-    <main className="min-h-screen flex flex-col items-center justify-center p-4 sm:p-6">
+    <main
+      ref={stageRef}
+      className="min-h-screen flex flex-col items-center justify-center p-4 sm:p-8"
+    >
       <div className="fixed top-4 right-4 z-30">
         <button
           type="button"
           onClick={toggleTheme}
           aria-label={`Switch to ${theme === "light" ? "dark" : "light"} spatial theme`}
-          className="px-3.5 min-h-[40px] rounded-xl material-ambient text-xs font-medium text-spatial-secondary hover:text-spatial-ink transition-colors"
+          className="inline-flex items-center gap-2 px-3.5 min-h-[40px] rounded-xl material-ambient text-xs font-medium text-spatial-secondary hover:text-spatial-ink transition-colors"
         >
-          {theme === "light" ? "Light Spatial" : "Dark Spatial"}
+          {theme === "light" ? (
+            <svg aria-hidden="true" className="w-3.5 h-3.5 text-teal-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            </svg>
+          ) : (
+            <svg aria-hidden="true" className="w-3.5 h-3.5 text-teal-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+          )}
+          <span>{theme === "light" ? "Light" : "Dark"}</span>
         </button>
       </div>
 
-      <Card
-        material="crystal"
-        hover
-        tilt
-        padded={false}
-        className="w-full max-w-md overflow-hidden"
-      >
-        <div className="p-6 sm:p-8">
-          <CardHeader className="space-y-2 pb-5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="w-10 h-10 rounded-xl material-ambient flex items-center justify-center text-spatial-accent">
+      <div className="login-reveal w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+        {/* Desktop Left Spatial Showcase */}
+        <section
+          aria-label="NTEIS Platform Overview"
+          className="hidden lg:flex lg:col-span-6 flex-col items-start space-y-7 pr-4"
+        >
+          {/* Interactive 3D Anime.js Spatial Emblem */}
+          <div className="spatial-perspective-stage py-2">
+            <div
+              ref={prismRef}
+              aria-hidden="true"
+              className="relative w-28 h-28 flex items-center justify-center will-change-transform"
+              style={{ transformStyle: "preserve-3d" }}
+            >
+              <div
+                className="login-orbit-a absolute inset-0 rounded-full border border-teal-600/35 dark:border-teal-400/40 border-dashed"
+                style={{ transform: "rotateX(64deg)" }}
+              />
+              <div
+                className="login-orbit-b absolute inset-2.5 rounded-full border border-sky-600/35 dark:border-sky-400/40"
+                style={{ transform: "rotateY(58deg)" }}
+              />
+              <div className="w-14 h-14 rounded-2xl material-crystal flex items-center justify-center text-spatial-accent shadow-lg">
                 <svg
                   aria-hidden="true"
-                  className="w-5 h-5"
+                  className="w-7 h-7"
                   viewBox="0 0 24 24"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.8"
+                  strokeWidth="1.75"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 >
@@ -267,219 +333,237 @@ export default function LoginPage() {
                   <path d="M21 7l-9 5-9-5" />
                 </svg>
               </div>
-              <Badge variant="warning">Synthetic Prototype v0.2</Badge>
             </div>
-            <CardTitle className="text-2xl font-semibold tracking-tight pt-2">
-              {tab === "signin" ? "Sign in to NTEIS" : "Create NTEIS Account"}
-            </CardTitle>
-            <CardDescription>
-              National Transportation Environmental Intelligence System
-            </CardDescription>
-          </CardHeader>
+          </div>
 
-          <CardContent className="space-y-5">
-            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/[0.04] dark:bg-white/[0.06]">
-              <button
-                type="button"
-                onClick={() => {
-                  setTab("signin")
-                  setError("")
-                }}
-                className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
-                  tab === "signin"
-                    ? "material-crystal text-spatial-ink shadow-sm"
-                    : "text-spatial-secondary hover:text-spatial-ink"
-                }`}
+          <div className="space-y-3 max-w-md">
+            <h1 className="text-3xl xl:text-4xl font-semibold tracking-tight text-spatial-ink leading-[1.15]">
+              National Transportation Environmental Intelligence
+            </h1>
+            <p className="text-base text-spatial-secondary leading-relaxed">
+              Analyze deterministic synthetic emissions across India&apos;s road corridors, aviation trunks, and maritime lanes in one 3D spatial workspace.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {["Road & EV Grid", "Aviation", "Maritime", "India 3D Twin"].map((item) => (
+              <span
+                key={item}
+                className="px-3 py-1.5 rounded-full material-ambient text-xs font-medium text-spatial-secondary"
               >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTab("signup")
-                  setError("")
-                }}
-                className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
-                  tab === "signup"
-                    ? "material-crystal text-spatial-ink shadow-sm"
-                    : "text-spatial-secondary hover:text-spatial-ink"
-                }`}
-              >
-                Create Account
-              </button>
+                {item}
+              </span>
+            ))}
+          </div>
+        </section>
+
+        {/* Simple, Focused Auth Card */}
+        <div className="lg:col-span-6 w-full max-w-md mx-auto">
+          <div className="flex lg:hidden items-center justify-center gap-2.5 mb-5">
+            <div className="w-9 h-9 rounded-xl material-crystal flex items-center justify-center text-spatial-accent">
+              <svg aria-hidden="true" className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 2L3 7v10l9 5 9-5V7l-9-5z" />
+                <path d="M12 22V12" />
+                <path d="M21 7l-9 5-9-5" />
+              </svg>
             </div>
+            <span className="font-semibold text-base tracking-tight text-spatial-ink">
+              NTEIS Spatial Workspace
+            </span>
+          </div>
 
-            <div className="space-y-1.5">
-              <p className="text-[11px] font-medium uppercase tracking-wider text-spatial-muted">
-                Authentication Backend
-              </p>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={!supabaseEnabled}
-                  onClick={() => setChannel("supabase")}
-                  className={`px-3 py-2 rounded-xl border text-xs font-medium transition-colors text-left ${
-                    channel === "supabase"
-                      ? "border-spatial-accent bg-spatial-accent/10 text-spatial-ink"
-                      : "border-black/10 dark:border-white/10 text-spatial-secondary"
-                  } ${!supabaseEnabled ? "opacity-50 cursor-not-allowed" : ""}`}
-                >
-                  <span className="block font-semibold">Supabase Auth</span>
-                  <span className="block text-[10px] text-spatial-muted">
-                    {supabaseEnabled ? "JWKS Verified" : "Not Configured"}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  disabled={!localEnabled}
-                  onClick={() => setChannel("local")}
-                  className={`px-3 py-2 rounded-xl border text-xs font-medium transition-colors text-left ${
-                    channel === "local"
-                      ? "border-spatial-accent bg-spatial-accent/10 text-spatial-ink"
-                      : "border-black/10 dark:border-white/10 text-spatial-secondary"
-                  } ${!localEnabled ? "opacity-50 cursor-not-allowed" : ""}`}
-                >
-                  <span className="block font-semibold">Local DB Auth</span>
-                  <span className="block text-[10px] text-spatial-muted">
-                    {localEnabled ? "SQLite / PG Prototype" : "Disabled in Prod"}
-                  </span>
-                </button>
-              </div>
-            </div>
+          <Card
+            material="crystal"
+            hover
+            tilt
+            padded={false}
+            className="w-full overflow-hidden"
+          >
+            <div className="p-6 sm:p-8">
+              <CardHeader className="space-y-1 pb-5">
+                <CardTitle className="text-2xl font-semibold tracking-tight">
+                  {tab === "signin" ? "Sign in" : "Create account"}
+                </CardTitle>
+                <CardDescription>
+                  {tab === "signin"
+                    ? "Enter your credentials to open the NTEIS workspace."
+                    : "Register to explore synthetic multi-modal analytics."}
+                </CardDescription>
+              </CardHeader>
 
-            {infoNotice && (
-              <div
-                role="status"
-                className="rounded-xl border border-teal-500/30 bg-teal-500/10 px-4 py-3 text-xs text-teal-900 dark:text-teal-200"
-              >
-                {infoNotice}
-              </div>
-            )}
-
-            {tab === "signin" ? (
-              !supabaseEnabled && !localEnabled ? (
-                <div
-                  role="note"
-                  className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-200 space-y-2"
-                >
-                  <p className="font-semibold">Authentication Unconfigured</p>
-                  <p>
-                    Prototype auth is disabled and Supabase keys are unset in backend
-                    configuration.
-                  </p>
-                </div>
-              ) : (
-                <form onSubmit={handleSignIn} className="space-y-4">
-                  <Input
-                    label={channel === "supabase" ? "Email Address" : "Username or Email"}
-                    type={channel === "supabase" ? "email" : "text"}
-                    placeholder={
-                      channel === "supabase"
-                        ? "you@example.com"
-                        : "Enter username or email"
-                    }
-                    autoComplete={channel === "supabase" ? "email" : "username"}
-                    value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
-                    required
-                  />
-                  <Input
-                    label="Password"
-                    type="password"
-                    placeholder="••••••••"
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    required
-                  />
-                  {error && (
-                    <div
-                      role="alert"
-                      className="rounded-xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-sm text-red-700 dark:text-red-300"
-                    >
-                      {error}
-                    </div>
-                  )}
-                  <Button type="submit" className="w-full" isLoading={isLoading}>
-                    {channel === "supabase" ? "Sign in with Supabase" : "Sign in"}
-                  </Button>
-                </form>
-              )
-            ) : (
-              <form onSubmit={handleSignUp} className="space-y-3.5">
-                <Input
-                  label="Full Name (optional)"
-                  placeholder="Ravi Ranjan Singh"
-                  autoComplete="name"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                />
-                {channel === "local" && (
-                  <Input
-                    label="Username"
-                    placeholder="e.g. sbu_researcher"
-                    autoComplete="username"
-                    value={signupUsername}
-                    onChange={(e) => setSignupUsername(e.target.value)}
-                    required
-                  />
-                )}
-                <Input
-                  label="Email Address"
-                  type="email"
-                  placeholder="researcher@example.edu"
-                  autoComplete="email"
-                  value={signupEmail}
-                  onChange={(e) => setSignupEmail(e.target.value)}
-                  required
-                />
-                <Input
-                  label="Password (min 12 chars, upper + lower + digit)"
-                  type="password"
-                  placeholder="••••••••••••"
-                  autoComplete="new-password"
-                  value={signupPassword}
-                  onChange={(e) => setSignupPassword(e.target.value)}
-                  required
-                />
-                <Input
-                  label="Confirm Password"
-                  type="password"
-                  placeholder="••••••••••••"
-                  autoComplete="new-password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  required
-                />
-                {error && (
-                  <div
-                    role="alert"
-                    className="rounded-xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-sm text-red-700 dark:text-red-300"
+              <CardContent className="space-y-5">
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/[0.04] dark:bg-white/[0.06]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTab("signin")
+                      setError("")
+                    }}
+                    className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
+                      tab === "signin"
+                        ? "material-crystal text-spatial-ink shadow-sm"
+                        : "text-spatial-secondary hover:text-spatial-ink"
+                    }`}
                   >
-                    {error}
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTab("signup")
+                      setError("")
+                    }}
+                    className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
+                      tab === "signup"
+                        ? "material-crystal text-spatial-ink shadow-sm"
+                        : "text-spatial-secondary hover:text-spatial-ink"
+                    }`}
+                  >
+                    Create Account
+                  </button>
+                </div>
+
+                {infoNotice && (
+                  <div
+                    role="status"
+                    className="rounded-xl border border-teal-500/30 bg-teal-500/10 px-4 py-3 text-xs text-teal-900 dark:text-teal-200"
+                  >
+                    {infoNotice}
                   </div>
                 )}
-                <Button type="submit" className="w-full" isLoading={isLoading}>
-                  {channel === "supabase"
-                    ? "Sign up with Supabase Auth"
-                    : "Create Local DB Account"}
-                </Button>
-              </form>
-            )}
-          </CardContent>
-        </div>
 
-        <CardFooter className="flex flex-col gap-1.5 border-t border-black/5 dark:border-white/10 bg-black/[0.02] dark:bg-white/[0.02] px-6 py-4">
-          <p className="text-xs text-spatial-secondary text-center">
-            {channel === "supabase"
-              ? "Supabase Auth issues ES256 JWTs verified via server JWKS (default role: viewer)."
-              : "Built-in prototype usernames: admin (Administrator) or analyst (Analyst); passphrases are in repository setup."}
-          </p>
-          <p className="text-[11px] text-spatial-muted text-center">
-            PROTOTYPE v0.2 — Synthetic Data Only. Not a Government of India system.
-          </p>
-        </CardFooter>
-      </Card>
+                {authUnavailable ? (
+                  <div
+                    role="note"
+                    className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-xs text-amber-900 dark:text-amber-200 space-y-1"
+                  >
+                    <p className="font-semibold">Authentication Unconfigured</p>
+                    <p>Configure Supabase Auth keys or enable local development mode.</p>
+                  </div>
+                ) : tab === "signin" ? (
+                  <form onSubmit={handleSignIn} className="space-y-4">
+                    <Input
+                      label={channel === "supabase" ? "Email" : "Username or email"}
+                      type={channel === "supabase" ? "email" : "text"}
+                      placeholder={
+                        channel === "supabase"
+                          ? "name@example.com"
+                          : "Username or email"
+                      }
+                      autoComplete={channel === "supabase" ? "email" : "username"}
+                      value={identifier}
+                      onChange={(e) => setIdentifier(e.target.value)}
+                      required
+                    />
+                    <Input
+                      label="Password"
+                      type="password"
+                      placeholder="Enter your password"
+                      autoComplete="current-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      required
+                    />
+                    {error && (
+                      <div
+                        role="alert"
+                        className="rounded-xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-sm text-red-700 dark:text-red-300"
+                      >
+                        {error}
+                      </div>
+                    )}
+                    <Button type="submit" className="w-full" isLoading={isLoading}>
+                      Sign in
+                    </Button>
+                  </form>
+                ) : (
+                  <form onSubmit={handleSignUp} className="space-y-3.5">
+                    <Input
+                      label="Full name (optional)"
+                      placeholder="Your name"
+                      autoComplete="name"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                    />
+                    {channel === "local" && (
+                      <Input
+                        label="Username"
+                        placeholder="e.g. sbu_researcher"
+                        autoComplete="username"
+                        value={signupUsername}
+                        onChange={(e) => setSignupUsername(e.target.value)}
+                        required
+                      />
+                    )}
+                    <Input
+                      label="Email"
+                      type="email"
+                      placeholder="name@example.com"
+                      autoComplete="email"
+                      value={signupEmail}
+                      onChange={(e) => setSignupEmail(e.target.value)}
+                      required
+                    />
+                    <Input
+                      label="Password"
+                      type="password"
+                      placeholder="Minimum 12 characters"
+                      helperText="Include lowercase, uppercase, and a number."
+                      autoComplete="new-password"
+                      value={signupPassword}
+                      onChange={(e) => setSignupPassword(e.target.value)}
+                      required
+                    />
+                    <Input
+                      label="Confirm password"
+                      type="password"
+                      placeholder="Re-enter password"
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      required
+                    />
+                    {error && (
+                      <div
+                        role="alert"
+                        className="rounded-xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-sm text-red-700 dark:text-red-300"
+                      >
+                        {error}
+                      </div>
+                    )}
+                    <Button type="submit" className="w-full" isLoading={isLoading}>
+                      Create account
+                    </Button>
+                  </form>
+                )}
+
+                {canSwitchProviders && (
+                  <div className="pt-1 text-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setChannel((prev) => (prev === "supabase" ? "local" : "supabase"))
+                        setError("")
+                      }}
+                      className="text-xs text-spatial-muted hover:text-spatial-ink underline-offset-4 hover:underline transition-colors"
+                    >
+                      {channel === "supabase"
+                        ? "Switch to local dev database"
+                        : "Switch to cloud Supabase auth"}
+                    </button>
+                  </div>
+                )}
+              </CardContent>
+            </div>
+
+            <CardFooter className="justify-center border-t border-black/5 dark:border-white/10 bg-black/[0.02] dark:bg-white/[0.02] px-6 py-3.5">
+              <p className="text-[11px] text-spatial-muted text-center">
+                Prototype v0.2 · Synthetic data only · Not a Government of India system
+              </p>
+            </CardFooter>
+          </Card>
+        </div>
+      </div>
     </main>
   )
 }

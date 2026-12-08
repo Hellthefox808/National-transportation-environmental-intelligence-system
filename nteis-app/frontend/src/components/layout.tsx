@@ -141,7 +141,7 @@ export function Sidebar({ user, onLogout, onNavigate }: SidebarProps) {
               NTEIS
             </span>
             <span className="block text-[11px] text-spatial-muted font-mono">
-              v0.1 SPATIAL
+              v0.2 SPATIAL
             </span>
           </div>
         </Link>
@@ -190,7 +190,19 @@ export function Sidebar({ user, onLogout, onNavigate }: SidebarProps) {
           aria-label={`Switch to ${theme === "light" ? "dark" : "light"} spatial theme`}
           className="w-full flex items-center justify-between px-3.5 min-h-[40px] rounded-xl material-ambient text-xs font-medium text-spatial-secondary hover:text-spatial-ink transition-colors duration-micro"
         >
-          <span>{theme === "light" ? "Light Spatial" : "Dark Spatial"}</span>
+          <span className="inline-flex items-center gap-2">
+            {theme === "light" ? (
+              <svg aria-hidden="true" className="w-3.5 h-3.5 text-teal-700" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+              </svg>
+            ) : (
+              <svg aria-hidden="true" className="w-3.5 h-3.5 text-teal-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+              </svg>
+            )}
+            <span>{theme === "light" ? "Light Spatial" : "Dark Spatial"}</span>
+          </span>
           <span className="font-mono text-[11px] uppercase tracking-wider text-spatial-accent">
             {theme === "light" ? "Day" : "Night"}
           </span>
@@ -293,7 +305,7 @@ interface AppShellProps {
 export function AppShell({
   title,
   subtitle,
-  boundaryText = "PROTOTYPE v0.1 — Synthetic Data Only — Not a Government of India system.",
+  boundaryText = "PROTOTYPE v0.2 — Synthetic Data Only — Not a Government of India system.",
   headerActions,
   children,
 }: AppShellProps) {

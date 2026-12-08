@@ -10,6 +10,7 @@
 import { ParticleQuality, SpatialTheme } from "@/lib/motion/tokens"
 
 type ParticleArchetype = "ambient" | "orbital" | "fluid" | "network"
+type DomainTone = "base" | "road" | "aviation" | "maritime"
 
 interface ParticleNode {
   x: number
@@ -23,6 +24,7 @@ interface ParticleNode {
   orbitAngle: number
   orbitRadius: number
   archetype: ParticleArchetype
+  tone: DomainTone
   accent: boolean
 }
 
@@ -59,6 +61,8 @@ export class SpatialParticleEngine {
   private pointerX = -9999
   private pointerY = -9999
   private pointerActive = false
+  private cameraYaw = 0
+  private cameraPitch = 0
   private scrollY = 0
   private options: ParticleEngineOptions
 
@@ -197,22 +201,26 @@ export class SpatialParticleEngine {
     ]
     const list: ParticleNode[] = []
 
+    const tones: DomainTone[] = ["road", "base", "aviation", "base", "maritime", "base"]
+
     for (let i = 0; i < count; i += 1) {
       const z = 0.2 + rng() * 0.8
       const archetype = archetypes[i % archetypes.length]
+      const tone = tones[i % tones.length]
       list.push({
         x: rng() * this.width,
         y: rng() * this.height,
         z,
         vx: (rng() - 0.5) * 8,
         vy: (rng() - 0.5) * 8,
-        baseRadius: 1.1 + rng() * 1.9,
+        baseRadius: 1.15 + rng() * 1.95,
         phase: rng() * Math.PI * 2,
-        speed: 0.25 + rng() * 0.45,
+        speed: 0.28 + rng() * 0.45,
         orbitAngle: rng() * Math.PI * 2,
-        orbitRadius: 45 + rng() * 110,
+        orbitRadius: 54 + rng() * 130,
         archetype,
-        accent: i % 5 === 0,
+        tone,
+        accent: tone !== "base",
       })
     }
 
@@ -229,13 +237,55 @@ export class SpatialParticleEngine {
     this.time += dt * energyBoost
 
     const isDark = this.options.theme === "dark"
-    const primaryRgb = isDark ? "203, 213, 225" : "51, 65, 85"
-    const accentRgb = isDark ? "45, 212, 191" : "15, 118, 110"
-    const anchorA = { x: this.width * 0.28, y: this.height * 0.34 }
-    const anchorB = { x: this.width * 0.76, y: this.height * 0.68 }
+    const palette: Record<DomainTone, string> = {
+      base: isDark ? "148, 163, 184" : "71, 85, 105",
+      road: isDark ? "45, 212, 191" : "15, 118, 110",
+      aviation: isDark ? "56, 189, 248" : "2, 132, 199",
+      maritime: isDark ? "251, 191, 36" : "217, 119, 6",
+    }
+    const anchorA = { x: this.width * 0.26, y: this.height * 0.34 }
+    const anchorB = { x: this.width * 0.75, y: this.height * 0.64 }
     const parallaxOffset = (this.scrollY % 600) * 0.08
 
-    const networkPoints: Array<{ x: number; y: number; z: number; accent: boolean }> = []
+    // Smooth bounded 3D camera yaw/pitch from pointer position
+    if (dt > 0) {
+      const targetYaw =
+        this.pointerActive && this.width > 0
+          ? (this.pointerX / this.width - 0.5) * 26
+          : Math.sin(this.time * 0.18) * 6
+      const targetPitch =
+        this.pointerActive && this.height > 0
+          ? (this.pointerY / this.height - 0.5) * 18
+          : Math.cos(this.time * 0.14) * 4
+      const blend = Math.min(1, dt * 3.5)
+      this.cameraYaw += (targetYaw - this.cameraYaw) * blend
+      this.cameraPitch += (targetPitch - this.cameraPitch) * blend
+    }
+
+    // Subtle 3D geospatial orbital horizon ellipses
+    if (this.options.quality !== "minimal") {
+      const cx = this.width * 0.5 + this.cameraYaw * 0.65
+      const cy = this.height * 0.52 + this.cameraPitch * 0.65 - parallaxOffset * 0.25
+      const rx = Math.min(this.width * 0.42, 460)
+      const ry = Math.max(96, rx * (0.28 + Math.sin(this.time * 0.12) * 0.02))
+      const tilt = -0.14 + this.cameraYaw * 0.0022
+
+      ctx.save()
+      ctx.beginPath()
+      ctx.ellipse(cx, cy, rx, ry, tilt, 0, Math.PI * 2)
+      ctx.strokeStyle = isDark ? "rgba(45, 212, 191, 0.09)" : "rgba(15, 118, 110, 0.08)"
+      ctx.lineWidth = 1
+      ctx.stroke()
+
+      ctx.beginPath()
+      ctx.ellipse(cx, cy, rx * 0.68, ry * 0.74, -tilt * 1.4, 0, Math.PI * 2)
+      ctx.strokeStyle = isDark ? "rgba(56, 189, 248, 0.08)" : "rgba(2, 132, 199, 0.065)"
+      ctx.lineWidth = 1
+      ctx.stroke()
+      ctx.restore()
+    }
+
+    const networkPoints: Array<{ x: number; y: number; z: number; tone: DomainTone; accent: boolean }> = []
 
     for (let i = 0; i < this.particles.length; i += 1) {
       const p = this.particles[i]
@@ -281,26 +331,36 @@ export class SpatialParticleEngine {
         if (p.y > this.height + 20) p.y = -20
       }
 
-      const drawY = p.y - parallaxOffset * p.z
-      const scale = 0.48 + p.z * 0.72
+      const depthParallax = 0.45 + p.z * 0.95
+      const drawX = p.x + this.cameraYaw * depthParallax
+      const drawY = p.y - parallaxOffset * p.z + this.cameraPitch * depthParallax
+      const scale = 0.5 + p.z * 0.8
       const radius = p.baseRadius * scale
-      const alpha = (isDark ? 0.14 : 0.12) + p.z * (isDark ? 0.22 : 0.18)
+      const alpha = (isDark ? 0.16 : 0.13) + p.z * (isDark ? 0.28 : 0.2)
+      const nodeRgb = palette[p.tone]
 
       if (p.archetype === "network" || p.z > 0.55) {
-        networkPoints.push({ x: p.x, y: drawY, z: p.z, accent: p.accent })
+        networkPoints.push({ x: drawX, y: drawY, z: p.z, tone: p.tone, accent: p.accent })
+      }
+
+      if (p.accent && p.z > 0.72 && this.options.quality !== "minimal") {
+        ctx.beginPath()
+        ctx.arc(drawX, drawY, radius * 2.5, 0, Math.PI * 2)
+        ctx.fillStyle = `rgba(${nodeRgb}, ${(alpha * 0.16).toFixed(3)})`
+        ctx.fill()
       }
 
       ctx.beginPath()
-      ctx.arc(p.x, drawY, radius, 0, Math.PI * 2)
-      ctx.fillStyle = `rgba(${p.accent ? accentRgb : primaryRgb}, ${alpha.toFixed(3)})`
+      ctx.arc(drawX, drawY, radius, 0, Math.PI * 2)
+      ctx.fillStyle = `rgba(${nodeRgb}, ${alpha.toFixed(3)})`
       ctx.fill()
     }
 
     // Subtle geometric network filaments between nearby spatial nodes
     if (this.options.quality !== "minimal") {
-      const maxDist = 118
+      const maxDist = 128
       const maxDistSq = maxDist * maxDist
-      ctx.lineWidth = 0.75
+      ctx.lineWidth = 0.8
 
       for (let i = 0; i < networkPoints.length; i += 1) {
         const a = networkPoints[i]
@@ -311,8 +371,8 @@ export class SpatialParticleEngine {
           const dSq = dx * dx + dy * dy
           if (dSq < maxDistSq) {
             const strength = 1 - Math.sqrt(dSq) / maxDist
-            const lineAlpha = strength * (isDark ? 0.085 : 0.075) * ((a.z + b.z) * 0.5)
-            const rgb = a.accent || b.accent ? accentRgb : primaryRgb
+            const lineAlpha = strength * (isDark ? 0.11 : 0.085) * ((a.z + b.z) * 0.5)
+            const rgb = a.accent ? palette[a.tone] : b.accent ? palette[b.tone] : palette.base
             ctx.beginPath()
             ctx.moveTo(a.x, a.y)
             ctx.lineTo(b.x, b.y)
