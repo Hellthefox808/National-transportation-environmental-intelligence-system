@@ -28,6 +28,8 @@ class StataIngestResponse(BaseModel):
     filename: str
     records: int
     variables: List[str]
+    sha256_checksum: Optional[str] = None
+    mongo_manifest_id: Optional[str] = None
     boundary_notice: str
 
 

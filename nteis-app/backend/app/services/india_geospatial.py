@@ -23,6 +23,10 @@ BOUNDARY_NOTICE = (
     "PROTOTYPE v0.1 — Synthetic Geospatial Estimates Only. "
     "Not an approved Government of India system or official boundary survey."
 )
+GEOJSON_BOUNDARY_NOTE = (
+    "Uses a simplified pre-2020 36-feature boundary file (Daman & Diu and Dadra & Nagar "
+    "Haveli separate; Ladakh combined in Jammu & Kashmir); illustrative prototype only."
+)
 
 # Regional grouping for the 36 States & Union Territories
 STATE_REGIONS: Dict[str, str] = {
@@ -331,6 +335,7 @@ def _deterministic_state_metrics(state_name: str) -> Dict[str, Any]:
         aviation = base["aviation"]
         maritime = base["maritime"]
         ev_share = base["ev_share"]
+        data_basis = "synthetic_baseline"
     else:
         digest = int(hashlib.sha256(state_name.encode("utf-8")).hexdigest()[:8], 16)
         road = round(900.0 + (digest % 3400), 1)
@@ -341,6 +346,7 @@ def _deterministic_state_metrics(state_name: str) -> Dict[str, Any]:
             else 0.0
         )
         ev_share = round(2.5 + ((digest >> 12) % 45) / 10.0, 1)
+        data_basis = "synthetic_deterministic_hash"
 
     total = round(road + aviation + maritime, 1)
     return {
@@ -351,6 +357,7 @@ def _deterministic_state_metrics(state_name: str) -> Dict[str, Any]:
         "maritime_emissions_kt": maritime,
         "total_emissions_kt": total,
         "ev_share_pct": ev_share,
+        "data_basis": data_basis,
         "provenance_class": "ESTIMATED",
         "methodology_version": "v1.0-2026",
         "synthetic": True,
@@ -458,6 +465,7 @@ class IndiaGeospatialService:
                 "provenance_class": "ESTIMATED",
                 "synthetic": True,
             },
+            "geojson_boundary_note": GEOJSON_BOUNDARY_NOTE,
             "boundary_notice": BOUNDARY_NOTICE,
         }
 
@@ -541,5 +549,6 @@ class IndiaGeospatialService:
         return {
             **metrics,
             "hubs": hubs,
+            "geojson_boundary_note": GEOJSON_BOUNDARY_NOTE,
             "boundary_notice": BOUNDARY_NOTICE,
         }

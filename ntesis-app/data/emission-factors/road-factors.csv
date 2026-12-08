@@ -56,3 +56,21 @@ road,light commercial vehicle,CNG,PM,0.008,g/km,v1.0-2026,synthetic_prototype_re
 road,heavy commercial vehicle,diesel,CO2,650.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
 road,heavy commercial vehicle,diesel,NOx,2.8,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
 road,heavy commercial vehicle,diesel,PM,0.12,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,CBG,CO2,100.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,CBG,NOx,0.05,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,CBG,PM,0.004,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,CBG,CO2,50.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,CBG,NOx,0.015,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,CBG,PM,0.003,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,CBG,CO2,800.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,CBG,NOx,3.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,bus,CBG,PM,0.1,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,E20,CO2,108.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,E20,NOx,0.045,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,passenger car,E20,PM,0.009,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,E20,CO2,50.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,E20,NOx,0.018,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,two-wheeler,E20,PM,0.004,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,three-wheeler,E20,CO2,58.0,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,three-wheeler,E20,NOx,0.025,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026
+road,three-wheeler,E20,PM,0.005,g/km,v1.0-2026,synthetic_prototype_registry,2026-01-01T00:00:00Z,,true,v1.0-2026

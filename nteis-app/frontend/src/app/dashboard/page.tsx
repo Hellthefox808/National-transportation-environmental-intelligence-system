@@ -4,6 +4,25 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import dynamic from "next/dynamic"
 import { AppShell } from "@/components/layout"
+import { useAuth } from "@/contexts/auth-context"
+import {
+  EmissionModeSummary,
+  EmissionRecordRow,
+  EmissionSummaryResponse,
+  generateSyntheticDataset,
+  getEmissionSummary,
+  healthCheck,
+  HealthStatus,
+  listEmissionFactors,
+  listEmissionRecords,
+} from "@/lib/api"
+import { useExperience } from "@/contexts/experience-context"
+import { formatNumber } from "@/lib/utils"
+import { Card } from "@/components/ui/card"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { DataTable } from "@/components/ui/table"
 
 const India3DMap = dynamic(
   () => import("@/components/map/india-3d-map").then((mod) => mod.India3DMap),
@@ -16,19 +35,6 @@ const India3DMap = dynamic(
     ),
   },
 )
-import {
-  generateSyntheticDataset,
-  listEmissionFactors,
-  healthCheck,
-  HealthStatus,
-} from "@/lib/api"
-import { useExperience } from "@/contexts/experience-context"
-import { formatNumber } from "@/lib/utils"
-import { Card } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { DataTable } from "@/components/ui/table"
 
 interface EmissionFactorRow extends Record<string, unknown> {
   id: string
@@ -40,8 +46,11 @@ interface EmissionFactorRow extends Record<string, unknown> {
 }
 
 export default function DashboardPage() {
+  const { user } = useAuth()
   const { beginProcessing, endProcessing, notify } = useExperience()
-  const [stats, setStats] = useState<{
+  const [records, setRecords] = useState<EmissionRecordRow[]>([])
+  const [summary, setSummary] = useState<EmissionSummaryResponse | null>(null)
+  const [sampleStats, setSampleStats] = useState<{
     road: number
     aviation: number
     maritime: number
@@ -49,8 +58,11 @@ export default function DashboardPage() {
   const [factors, setFactors] = useState<EmissionFactorRow[]>([])
   const [health, setHealth] = useState<HealthStatus | null>(null)
   const [loading, setLoading] = useState(true)
+  const [generatingSample, setGeneratingSample] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
   const [loadError, setLoadError] = useState("")
+
+  const canWrite = user?.role === "analyst" || user?.role === "administrator"
 
   const loadTelemetry = useCallback(
     async (announce = false) => {
@@ -58,19 +70,22 @@ export default function DashboardPage() {
       setLoadError("")
       beginProcessing()
       try {
-        const [synthetic, factorsData, healthData] = await Promise.all([
-          generateSyntheticDataset(),
-          listEmissionFactors(),
-          healthCheck(),
-        ])
-        setStats(synthetic.breakdown)
+        const [recordsData, summaryData, factorsData, healthData] =
+          await Promise.all([
+            listEmissionRecords({ limit: 50 }).catch(() => []),
+            getEmissionSummary().catch(() => null),
+            listEmissionFactors(),
+            healthCheck(),
+          ])
+        setRecords(Array.isArray(recordsData) ? recordsData : [])
+        setSummary(summaryData)
         setFactors(Array.isArray(factorsData) ? factorsData : [])
         setHealth(healthData)
         if (announce) {
           notify({
             tone: "success",
             title: "Telemetry Refreshed",
-            message: "Synthetic dataset and emission factor registry updated.",
+            message: "Persisted records, factor registry, and service health updated.",
           })
         }
       } catch {
@@ -89,6 +104,29 @@ export default function DashboardPage() {
     loadTelemetry(false)
   }, [loadTelemetry])
 
+  const handleGenerateSample = async () => {
+    setGeneratingSample(true)
+    beginProcessing()
+    try {
+      const synthetic = await generateSyntheticDataset()
+      setSampleStats(synthetic.breakdown)
+      notify({
+        tone: "info",
+        title: "Synthetic Sample Generated",
+        message: `${synthetic.record_count} simulated records computed in memory (not persisted).`,
+      })
+    } catch {
+      notify({
+        tone: "error",
+        title: "Generation Restricted",
+        message: "Synthetic dataset generation requires analyst or administrator role.",
+      })
+    } finally {
+      endProcessing()
+      setGeneratingSample(false)
+    }
+  }
+
   const filteredFactors = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     if (!q) return factors
@@ -99,27 +137,50 @@ export default function DashboardPage() {
     )
   }, [factors, searchQuery])
 
-  const totalRecords =
-    (stats?.road ?? 0) + (stats?.aviation ?? 0) + (stats?.maritime ?? 0)
+  const modeCounts = useMemo(() => {
+    const counts = { road: 0, aviation: 0, maritime: 0 }
+    if (summary?.by_mode?.length) {
+      for (const row of summary.by_mode) {
+        if (row.transport_mode === "road") counts.road = row.record_count
+        if (row.transport_mode === "aviation") counts.aviation = row.record_count
+        if (row.transport_mode === "maritime") counts.maritime = row.record_count
+      }
+      return counts
+    }
+    if (sampleStats) return sampleStats
+    return counts
+  }, [summary, sampleStats])
+
+  const totalPersisted =
+    modeCounts.road + modeCounts.aviation + modeCounts.maritime
 
   const statCards = [
     {
-      label: "Road Records",
-      value: stats?.road ?? null,
-      tag: "SYNTHETIC",
-      share: totalRecords > 0 && stats ? Math.round((stats.road / totalRecords) * 100) : null,
+      label: "Road Ledger Records",
+      value: modeCounts.road,
+      tag: summary ? "PERSISTED · ESTIMATED" : "SYNTHETIC",
+      share:
+        totalPersisted > 0
+          ? Math.round((modeCounts.road / totalPersisted) * 100)
+          : null,
     },
     {
-      label: "Aviation Records",
-      value: stats?.aviation ?? null,
-      tag: "SYNTHETIC",
-      share: totalRecords > 0 && stats ? Math.round((stats.aviation / totalRecords) * 100) : null,
+      label: "Aviation Ledger Records",
+      value: modeCounts.aviation,
+      tag: summary ? "PERSISTED · ESTIMATED" : "SYNTHETIC",
+      share:
+        totalPersisted > 0
+          ? Math.round((modeCounts.aviation / totalPersisted) * 100)
+          : null,
     },
     {
-      label: "Maritime Records",
-      value: stats?.maritime ?? null,
-      tag: "SYNTHETIC",
-      share: totalRecords > 0 && stats ? Math.round((stats.maritime / totalRecords) * 100) : null,
+      label: "Maritime Ledger Records",
+      value: modeCounts.maritime,
+      tag: summary ? "PERSISTED · ESTIMATED" : "SYNTHETIC",
+      share:
+        totalPersisted > 0
+          ? Math.round((modeCounts.maritime / totalPersisted) * 100)
+          : null,
     },
     {
       label: "Emission Factors",
@@ -129,19 +190,33 @@ export default function DashboardPage() {
     },
   ]
 
+  const modeComparisonRows: EmissionModeSummary[] = summary?.by_mode ?? []
+
   return (
     <AppShell
       title="National Overview"
-      subtitle="Transportation emissions intelligence — synthetic prototype telemetry"
+      subtitle="Transportation emissions intelligence — persisted synthetic ledger & reference registry"
       headerActions={
-        <Button
-          variant="glass"
-          size="sm"
-          isLoading={loading}
-          onClick={() => loadTelemetry(true)}
-        >
-          Refresh Telemetry
-        </Button>
+        <div className="flex items-center gap-2">
+          {canWrite && (
+            <Button
+              variant="outline"
+              size="sm"
+              isLoading={generatingSample}
+              onClick={handleGenerateSample}
+            >
+              Simulate Sample
+            </Button>
+          )}
+          <Button
+            variant="glass"
+            size="sm"
+            isLoading={loading}
+            onClick={() => loadTelemetry(true)}
+          >
+            Refresh Telemetry
+          </Button>
+        </div>
       }
     >
       {loadError && (
@@ -154,7 +229,10 @@ export default function DashboardPage() {
       )}
 
       {/* KPI Telemetry Strip */}
-      <section aria-label="Synthetic dataset summary" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 mb-6">
+      <section
+        aria-label="Synthetic dataset summary"
+        className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 mb-6"
+      >
         {statCards.map((stat) => (
           <Card key={stat.label} material="frosted" hover tilt>
             <div className="flex items-center justify-between gap-2 mb-3">
@@ -186,6 +264,86 @@ export default function DashboardPage() {
         ))}
       </section>
 
+      {/* Persisted Records & Analytical Separation */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-6">
+        <Card material="frosted" className="xl:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div>
+              <h2 className="text-lg font-semibold text-spatial-ink">
+                Persisted Synthetic Emission Ledger
+              </h2>
+              <p className="text-xs text-spatial-secondary">
+                Audited records stored in PostgreSQL (ESTIMATED only; save new runs from Calculator)
+              </p>
+            </div>
+            <Link
+              href="/calculator"
+              className="inline-flex items-center justify-center min-h-[36px] px-3 rounded-xl material-crystal text-xs font-medium text-spatial-ink hover:brightness-105"
+            >
+              New Calculation
+            </Link>
+          </div>
+          <DataTable
+            columns={[
+              { key: "transport_mode", header: "Mode" },
+              { key: "pollutant", header: "Pollutant" },
+              { key: "emission_value", header: "Value" },
+              { key: "emission_unit", header: "Unit" },
+              { key: "provenance_class", header: "Provenance" },
+              { key: "reporting_period", header: "Period" },
+            ]}
+            data={records}
+            loading={loading}
+            pageSize={6}
+            emptyMessage="No persisted records yet. Use Emission Calculator -> Save to Ledger."
+          />
+        </Card>
+
+        <Card material="crystal" hover>
+          <h2 className="text-lg font-semibold text-spatial-ink mb-1">
+            GHG vs. Local Pollutant Summary
+          </h2>
+          <p className="text-xs text-spatial-secondary mb-4">
+            CO2 (GHG) and local pollutants (NOx, PM, SOx, HC, CO) are never combined
+          </p>
+          {modeComparisonRows.length === 0 ? (
+            <p className="text-sm text-spatial-muted py-6 text-center border border-dashed border-black/10 dark:border-white/10 rounded-xl">
+              Persist calculations to view mode-separated GHG and local pollutant totals.
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {modeComparisonRows.map((m) => (
+                <div
+                  key={m.transport_mode}
+                  className="p-3.5 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] space-y-1.5"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-sm capitalize text-spatial-ink">
+                      {m.transport_mode}
+                    </span>
+                    <Badge variant="warning" className="text-[10px]">
+                      {m.provenance_classes.join(", ")}
+                    </Badge>
+                  </div>
+                  <div className="flex justify-between text-xs text-spatial-secondary tabular-nums">
+                    <span>GHG (CO2)</span>
+                    <span className="font-mono text-spatial-ink">
+                      {formatNumber(m.ghg_total_g)} g
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-xs text-spatial-secondary tabular-nums">
+                    <span>Local Air Pollutants</span>
+                    <span className="font-mono text-spatial-ink">
+                      {formatNumber(m.local_air_pollutant_total_g)} g
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
+
       {/* Main Grid: Registry + System Health */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-6">
         <Card material="frosted" className="xl:col-span-2">
@@ -195,7 +353,7 @@ export default function DashboardPage() {
                 Emission Factor Registry
               </h2>
               <p className="text-xs text-spatial-secondary">
-                Versioned deterministic reference factors across transport modes
+                Versioned deterministic reference factors across transport modes (g/km)
               </p>
             </div>
             <div className="w-full sm:w-64">
@@ -210,7 +368,6 @@ export default function DashboardPage() {
 
           <DataTable
             columns={[
-              { key: "id", header: "ID" },
               { key: "transport_mode", header: "Mode" },
               { key: "fuel_category", header: "Fuel" },
               { key: "pollutant", header: "Pollutant" },
@@ -240,15 +397,17 @@ export default function DashboardPage() {
               </Badge>
             </div>
             <div className="flex items-center justify-between p-3 rounded-xl bg-black/[0.03] dark:bg-white/[0.04]">
-              <span className="text-spatial-secondary">Service</span>
+              <span className="text-spatial-secondary">Database</span>
               <span className="font-mono text-xs text-spatial-ink">
-                {health?.service || "–"}
+                {health?.integrations?.database || "–"}
               </span>
             </div>
             <div className="flex items-center justify-between p-3 rounded-xl bg-black/[0.03] dark:bg-white/[0.04]">
-              <span className="text-spatial-secondary">Version</span>
+              <span className="text-spatial-secondary">Supabase / Mongo</span>
               <span className="font-mono text-xs text-spatial-ink">
-                {health?.version || "–"}
+                {health?.integrations
+                  ? `${health.integrations.supabase || "n/a"} / ${health.integrations.mongodb || "n/a"}`
+                  : "–"}
               </span>
             </div>
             <div className="flex items-center justify-between p-3 rounded-xl bg-black/[0.03] dark:bg-white/[0.04]">

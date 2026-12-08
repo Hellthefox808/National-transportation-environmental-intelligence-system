@@ -17,10 +17,10 @@ jobs:
   backend-ci:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: "pip"
@@ -54,7 +54,7 @@ jobs:
           cd nteis-app/backend
           python -m tests.test_smoke
           python -m tests.test_verification
-          python -c "from app.main import app; schema = app.openapi(); assert '/api/v1/health/ready' in schema['paths'] and '/api/v1/geospatial/india/states' in schema['paths']"
+          python -c "from app.main import app; schema = app.openapi(); paths = schema['paths']; required = ['/api/v1/health/ready', '/api/v1/geospatial/india/states', '/api/v1/auth/providers', '/api/v1/auth/signup', '/api/v1/indicators', '/api/v1/alerts/rules', '/api/v1/reports/summary', '/api/v1/audit/logs']; missing = [p for p in required if p not in paths]; assert not missing, f'Missing paths: {missing}'"
           python -m pytest tests/ -v -p no:cacheprovider
           rm -f test_ci_nteis.db
 
@@ -73,10 +73,10 @@ jobs:
   frontend-ci:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "24"
           cache: "npm"
@@ -119,10 +119,10 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: "pip"
@@ -146,7 +146,18 @@ jobs:
           import os, sqlalchemy as sa
           engine = sa.create_engine(os.environ['DATABASE_URL'])
           tables = set(sa.inspect(engine).get_table_names())
-          for t in ('emission_factors', 'emission_records', 'audit_logs', 'alembic_version'):
+          for t in (
+              'emission_factors',
+              'emission_records',
+              'spatial_corridor_anchors',
+              'pipeline_runs',
+              'alert_rules',
+              'alert_events',
+              'audit_logs',
+              'user_profiles',
+              'local_auth_users',
+              'alembic_version',
+          ):
               assert t in tables, f'Missing table: {t}'
           print('Alembic tables verified:', sorted(tables))
           "
@@ -160,10 +171,10 @@ jobs:
   data-quality:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -188,7 +199,7 @@ jobs:
   iac-validation:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v3

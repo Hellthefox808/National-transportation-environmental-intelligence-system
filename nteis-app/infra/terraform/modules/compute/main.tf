@@ -126,6 +126,7 @@ resource "aws_lb_target_group" "frontend" {
 }
 
 resource "aws_lb_listener" "http" {
+  count             = var.acm_certificate_arn != "" ? 1 : 0
   load_balancer_arn = aws_lb.this.arn
   port              = 80
   protocol          = "HTTP"
@@ -137,6 +138,37 @@ resource "aws_lb_listener" "http" {
       port        = "443"
       protocol    = "HTTPS"
       status_code = "HTTP_301"
+    }
+  }
+}
+
+# Dev/prototype HTTP listener fallback when ACM TLS certificate ARN is omitted.
+#trivy:ignore:AVD-AWS-0054
+resource "aws_lb_listener" "http_dev_fallback" {
+  count             = var.acm_certificate_arn == "" ? 1 : 0
+  load_balancer_arn = aws_lb.this.arn
+  port              = 80
+  protocol          = "HTTP"
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.frontend.arn
+  }
+}
+
+resource "aws_lb_listener_rule" "api_http_dev_fallback" {
+  count        = var.acm_certificate_arn == "" ? 1 : 0
+  listener_arn = aws_lb_listener.http_dev_fallback[0].arn
+  priority     = 10
+
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.backend.arn
+  }
+
+  condition {
+    path_pattern {
+      values = ["/api/*", "/docs*", "/redoc*"]
     }
   }
 }
@@ -255,7 +287,8 @@ resource "aws_ecs_task_definition" "frontend" {
       ]
       environment = [
         { name = "NODE_ENV", value = "production" },
-        { name = "NEXT_PUBLIC_API_URL", value = "/api/v1" }
+        { name = "NEXT_PUBLIC_API_URL", value = "/api/v1" },
+        { name = "BACKEND_INTERNAL_URL", value = "${var.acm_certificate_arn != "" ? "https" : "http"}://${aws_lb.this.dns_name}" }
       ]
       logConfiguration = {
         logDriver = "awslogs"

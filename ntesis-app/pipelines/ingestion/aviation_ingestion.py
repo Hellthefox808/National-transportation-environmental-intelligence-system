@@ -131,7 +131,8 @@ def load_source_records(count: int = 20) -> List[Dict[str, Any]]:
 def run(count: int = 20, database_url: Optional[str] = None) -> Dict[str, Any]:
     """Execute the aviation ingestion pipeline end to end."""
     session, engine = make_session(database_url)
-    run_id = str(uuid.uuid4())
+    run_uuid = uuid.uuid4()
+    run_id = str(run_uuid)
     pipeline_run: Optional[PipelineRun] = None
     summary: Dict[str, Any] = {
         "pipeline": PIPELINE_NAME,
@@ -159,7 +160,7 @@ def run(count: int = 20, database_url: Optional[str] = None) -> Dict[str, Any]:
         logger.info("Aviation ingestion: %d source records read", records_read)
 
         pipeline_run = PipelineRun(
-            id=run_id,
+            id=run_uuid,
             pipeline_name=PIPELINE_NAME,
             transport_mode=TRANSPORT_MODE,
             status="started",
@@ -169,7 +170,7 @@ def run(count: int = 20, database_url: Optional[str] = None) -> Dict[str, Any]:
             emission_factor_version=METHODOLOGY_VERSION,
             source_dataset=SOURCE_DATASET,
             reporting_period=REPORTING_PERIOD,
-            metadata={"contract_id": contract.get("contract_id")},
+            extra_metadata={"contract_id": contract.get("contract_id")},
         )
         session.add(pipeline_run)
         session.commit()
@@ -199,7 +200,9 @@ def run(count: int = 20, database_url: Optional[str] = None) -> Dict[str, Any]:
 
             try:
                 calc = calculate_aviation(
-                    flight_distance_km=float(rec.get("flight_distance_km") or rec.get("distance_km") or 0),
+                    flight_distance_km=float(
+                        rec.get("flight_distance_km") or rec.get("distance_km") or 0
+                    ),
                     is_international=bool(rec.get("is_international", False)),
                     pollutant=rec.get("pollutant"),
                     provenance_class=rec.get("provenance_class", "ESTIMATED"),
@@ -271,7 +274,7 @@ def run(count: int = 20, database_url: Optional[str] = None) -> Dict[str, Any]:
                 existing.quality_validation_status = rec.get(
                     "quality_validation_status", "pending"
                 )
-                existing.metadata = metadata
+                existing.extra_metadata = metadata
                 existing.notes = rec.get("notes")
             else:
                 session.add(EmissionRecord(
@@ -295,7 +298,7 @@ def run(count: int = 20, database_url: Optional[str] = None) -> Dict[str, Any]:
                     quality_validation_status=rec.get(
                         "quality_validation_status", "pending"
                     ),
-                    metadata=metadata,
+                    extra_metadata=metadata,
                     notes=rec.get("notes"),
                 ))
             loaded += 1

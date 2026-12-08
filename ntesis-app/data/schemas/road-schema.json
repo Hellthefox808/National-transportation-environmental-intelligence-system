@@ -40,7 +40,7 @@
     },
     "fuel_category": {
       "type": "string",
-      "enum": ["petrol", "diesel", "CNG", "CBG", "hybrid", "electric"],
+      "enum": ["petrol", "E20", "diesel", "CNG", "CBG", "hybrid", "electric"],
       "description": "Fuel / powertrain category. 'electric' implies zero tailpipe CO2."
     },
     "distance_km": {
@@ -109,7 +109,7 @@
       "description": "Additional contextual metadata (region, road_type, etc.)."
     },
     "notes": {
-      "type": "string",
+      "type": ["string", "null"],
       "description": "Calculation notes (e.g. EV tailpipe CO2 = 0 disambiguation)."
     }
   }

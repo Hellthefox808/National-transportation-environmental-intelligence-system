@@ -40,8 +40,12 @@ from pipelines._db import (  # noqa: E402
     METHODOLOGY_VERSION as DB_METHODOLOGY_VERSION,
 )
 from pipelines.ingestion.road_ingestion import load_source_records as load_road  # noqa: E402
-from pipelines.ingestion.aviation_ingestion import load_source_records as load_aviation  # noqa: E402
-from pipelines.ingestion.maritime_ingestion import load_source_records as load_maritime  # noqa: E402
+from pipelines.ingestion.aviation_ingestion import (  # noqa: E402
+    load_source_records as load_aviation,
+)
+from pipelines.ingestion.maritime_ingestion import (  # noqa: E402
+    load_source_records as load_maritime,
+)
 
 logger = get_logger("nteis.seed")
 
@@ -97,7 +101,9 @@ def load_emission_factors(session, database_url: Optional[str] = None) -> int:
                     value=float(row.get("value") or 0),
                     unit=row.get("unit", "g/km"),
                     source=row.get("source", "synthetic_prototype_registry"),
-                    effective_from=_parse_datetime(row.get("effective_from", "2026-01-01T00:00:00Z")),
+                    effective_from=_parse_datetime(
+                        row.get("effective_from", "2026-01-01T00:00:00Z")
+                    ),
                     effective_to=_parse_datetime(effective_to) if effective_to else None,
                     is_active=_parse_bool(row.get("is_active", "true")),
                     emission_factor_version=row.get(
@@ -172,7 +178,7 @@ def load_synthetic_records(
                     existing.quality_validation_status = rec.get(
                         "quality_validation_status", "pending"
                     )
-                    existing.metadata = metadata
+                    existing.extra_metadata = metadata
                     existing.notes = rec.get("notes")
                 else:
                     session.add(EmissionRecord(
@@ -200,7 +206,7 @@ def load_synthetic_records(
                         quality_validation_status=rec.get(
                             "quality_validation_status", "pending"
                         ),
-                        metadata=metadata,
+                        extra_metadata=metadata,
                         notes=rec.get("notes"),
                     ))
                 loaded += 1
@@ -229,7 +235,7 @@ def main() -> None:
     session, engine = make_session(database_url)
     run_id = None
     try:
-        run_id = str(__import__("uuid").uuid4())
+        run_id = __import__("uuid").uuid4()
         pipeline_run = PipelineRun(
             id=run_id,
             pipeline_name="seed_data",
@@ -272,7 +278,7 @@ def main() -> None:
         pipeline_run.records_loaded = sum(v["loaded"] for v in record_counts.values())
         pipeline_run.records_read = sum(v["read"] for v in record_counts.values())
         pipeline_run.completed_at = datetime.utcnow()
-        pipeline_run.metadata = {
+        pipeline_run.extra_metadata = {
             "factors_loaded": factors_loaded,
             "record_counts": record_counts,
         }

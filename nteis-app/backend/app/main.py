@@ -1,5 +1,6 @@
 """NTEIS Backend Application Entry Point."""
 
+from contextlib import asynccontextmanager
 import json
 import logging
 from threading import Lock
@@ -13,9 +14,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api.v1 import auth, emissions, geospatial, health, stata
+from app.api.v1 import (
+    alerts,
+    audit,
+    auth,
+    emissions,
+    geospatial,
+    health,
+    indicators,
+    reports,
+    stata,
+)
 from app.core.config import settings
 from app.core.security import redact_sensitive_text
+from app.db.bootstrap import initialize_local_database
 
 logger = logging.getLogger("nteis.api")
 if not logger.handlers:
@@ -31,6 +43,12 @@ _metrics: Dict[str, Any] = {
     "started_at": time.time(),
 }
 
+@asynccontextmanager
+async def lifespan(app_instance: FastAPI):
+    initialize_local_database()
+    yield
+
+
 app = FastAPI(
     title="NTEIS API",
     description=(
@@ -38,6 +56,7 @@ app = FastAPI(
         "Prototype v0.1 (Synthetic Data Only)"
     ),
     version="0.1.0",
+    lifespan=lifespan,
     docs_url=None if settings.is_production else "/docs",
     redoc_url=None if settings.is_production else "/redoc",
     openapi_url=None if settings.is_production else "/api/v1/openapi.json",
@@ -131,6 +150,10 @@ app.include_router(auth.router, prefix="/api/v1")
 app.include_router(emissions.router, prefix="/api/v1")
 app.include_router(stata.router, prefix="/api/v1")
 app.include_router(geospatial.router, prefix="/api/v1")
+app.include_router(indicators.router, prefix="/api/v1")
+app.include_router(alerts.router, prefix="/api/v1")
+app.include_router(reports.router, prefix="/api/v1")
+app.include_router(audit.router, prefix="/api/v1")
 
 
 @app.get("/metrics", tags=["observability"], include_in_schema=False)

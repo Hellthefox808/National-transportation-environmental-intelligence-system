@@ -2,10 +2,11 @@
 
 import base64
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
 import hashlib
 import re
-from typing import Any, Dict, Optional, Union
+from threading import Lock
+import time
+from typing import Any, Dict, Optional, Tuple, Union
 import uuid
 
 import bcrypt
@@ -20,6 +21,10 @@ JWT_ISSUER = "nteis"
 JWT_AUDIENCE = "nteis-api"
 ALLOWED_APP_ROLES = frozenset({"administrator", "analyst", "auditor", "viewer"})
 
+_JWKS_TTL_SECONDS = 300.0
+_jwks_lock = Lock()
+_jwks_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
 
 def _prehash_password(password: str) -> bytes:
     """SHA-256 + base64 pre-hash (44 bytes, no NUL) to avoid bcrypt 72-byte truncation."""
@@ -28,17 +33,32 @@ def _prehash_password(password: str) -> bytes:
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return bcrypt.checkpw(_prehash_password(plain_password), hashed_password.encode("utf-8"))
+    return bcrypt.checkpw(
+        _prehash_password(plain_password), hashed_password.encode("utf-8")
+    )
 
 
 def get_password_hash(password: str) -> str:
     return bcrypt.hashpw(_prehash_password(password), bcrypt.gensalt()).decode("utf-8")
 
 
+def parse_uuid_or_none(value: Any) -> Optional[uuid.UUID]:
+    """Parse a valid UUID string/object safely; return None for non-UUID subjects."""
+    if value is None:
+        return None
+    if isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value).strip())
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 def create_access_token(
     subject: Union[str, Any],
     expires_delta: Optional[timedelta] = None,
     role: Optional[str] = None,
+    username: Optional[str] = None,
 ) -> str:
     now = datetime.now(timezone.utc)
     if expires_delta is not None:
@@ -57,6 +77,8 @@ def create_access_token(
     }
     if role:
         to_encode["role"] = role
+    if username:
+        to_encode["username"] = username
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm="HS256")
 
 
@@ -77,11 +99,24 @@ def decode_token(token: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-@lru_cache(maxsize=4)
-def _fetch_jwks(jwks_url: str) -> Dict[str, Any]:
+def _fetch_jwks(jwks_url: str, force_refresh: bool = False) -> Dict[str, Any]:
+    """Fetch JWKS with bounded TTL caching and key-rotation refresh support."""
+    now = time.monotonic()
+    with _jwks_lock:
+        if not force_refresh and jwks_url in _jwks_cache:
+            cached_at, cached_data = _jwks_cache[jwks_url]
+            if (now - cached_at) < _JWKS_TTL_SECONDS:
+                return cached_data
+
     resp = httpx.get(jwks_url, timeout=3.0)
     resp.raise_for_status()
-    return resp.json()
+    data = resp.json()
+
+    with _jwks_lock:
+        if len(_jwks_cache) >= 8 and jwks_url not in _jwks_cache:
+            _jwks_cache.clear()
+        _jwks_cache[jwks_url] = (now, data)
+    return data
 
 
 def resolve_external_role(claims: Dict[str, Any]) -> str:
@@ -94,9 +129,27 @@ def resolve_external_role(claims: Dict[str, Any]) -> str:
     return "viewer"
 
 
+def _select_jwk(keys: Any, kid: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not isinstance(keys, list) or not keys:
+        return None
+    if kid:
+        return next((k for k in keys if isinstance(k, dict) and k.get("kid") == kid), None)
+    return keys[0] if len(keys) == 1 and isinstance(keys[0], dict) else None
+
+
 def decode_external_token(token: str) -> Optional[Dict[str, Any]]:
     """Verify external Supabase / OIDC JWT when SUPABASE_JWT_SECRET or AUTH_JWKS_URL is set."""
-    if settings.SUPABASE_JWT_SECRET:
+    try:
+        header = jwt.get_unverified_header(token)
+    except Exception:
+        return None
+
+    alg = str(header.get("alg") or "").upper()
+    jwks_url = settings.AUTH_JWKS_URL
+    if not jwks_url and settings.SUPABASE_URL:
+        jwks_url = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/.well-known/jwks.json"
+
+    if alg == "HS256" and settings.SUPABASE_JWT_SECRET:
         try:
             payload = jwt.decode(
                 token,
@@ -114,21 +167,17 @@ def decode_external_token(token: str) -> Optional[Dict[str, Any]]:
         except JWTError:
             return None
 
-    jwks_url = settings.AUTH_JWKS_URL
-    if not jwks_url and settings.SUPABASE_URL:
-        jwks_url = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/.well-known/jwks.json"
-    if not jwks_url:
+    if alg not in {"RS256", "ES256"} or not jwks_url:
         return None
     try:
-        jwks = _fetch_jwks(jwks_url)
-        header = jwt.get_unverified_header(token)
         kid = header.get("kid")
-        keys = jwks.get("keys", []) if isinstance(jwks, dict) else []
-        key_dict = (
-            next((k for k in keys if k.get("kid") == kid), None)
-            if kid
-            else (keys[0] if len(keys) == 1 else None)
-        )
+        jwks = _fetch_jwks(jwks_url)
+        key_dict = _select_jwk(jwks.get("keys", []) if isinstance(jwks, dict) else [], kid)
+        if key_dict is None and kid:
+            jwks = _fetch_jwks(jwks_url, force_refresh=True)
+            key_dict = _select_jwk(
+                jwks.get("keys", []) if isinstance(jwks, dict) else [], kid
+            )
         if key_dict is None:
             return None
         signing_jwk = PyJWK.from_dict(key_dict)

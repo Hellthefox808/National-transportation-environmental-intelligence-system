@@ -110,6 +110,9 @@ DEFAULT_FACTORS: Dict[str, Dict[str, float]] = {
     "road_petrol_three_wheeler": {"CO2": 65.0, "NOx": 0.03, "PM": 0.006},
     "road_diesel_three_wheeler": {"CO2": 62.0, "NOx": 0.05, "PM": 0.008},
     "road_cng_three_wheeler": {"CO2": 60.0, "NOx": 0.02, "PM": 0.004},
+    "road_e20_car": {"CO2": 108.0, "NOx": 0.045, "PM": 0.009},
+    "road_e20_two_wheeler": {"CO2": 50.0, "NOx": 0.018, "PM": 0.004},
+    "road_e20_three_wheeler": {"CO2": 58.0, "NOx": 0.025, "PM": 0.005},
     "aviation_domestic": {"CO2": 90.0, "NOx": 0.25, "HC": 0.01, "CO": 0.02},
     "aviation_international": {"CO2": 95.0, "NOx": 0.28, "HC": 0.012, "CO": 0.022},
     "maritime_coastal": {"CO2": 12.0, "SOx": 0.05, "NOx": 0.15, "PM": 0.01},
@@ -127,6 +130,8 @@ VEHICLE_KEY_MAP: Dict[str, str] = {
 
 FUEL_KEY_MAP: Dict[str, str] = {
     "petrol": "petrol",
+    "E20": "E20",
+    "e20": "E20",
     "diesel": "diesel",
     "CNG": "CNG",
     "CBG": "CBG",

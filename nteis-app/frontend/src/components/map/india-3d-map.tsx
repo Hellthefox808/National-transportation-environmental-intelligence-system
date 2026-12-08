@@ -755,6 +755,11 @@ export function India3DMap({ compact = false }: India3DMapProps) {
                 </div>
                 <Badge variant="warning">{selectedState.provenance_class}</Badge>
               </div>
+              {selectedState.data_basis && (
+                <p className="text-[11px] font-mono text-spatial-secondary mb-3">
+                  Basis: {selectedState.data_basis}
+                </p>
+              )}
 
               {loadingDetail ? (
                 <p className="text-sm text-spatial-secondary">Loading telemetry…</p>
@@ -856,10 +861,17 @@ export function India3DMap({ compact = false }: India3DMapProps) {
             </div>
           )}
 
-          <p className="text-[11px] text-spatial-muted pt-4 mt-4 border-t border-black/5 dark:border-white/10">
-            {statesData?.boundary_notice ||
-              "PROTOTYPE v0.1 — Synthetic Geospatial Estimates Only. Not a Government of India system."}
-          </p>
+          <div className="pt-4 mt-4 border-t border-black/5 dark:border-white/10 space-y-1.5">
+            {(selectedState?.geojson_boundary_note || statesData?.geojson_boundary_note) && (
+              <p className="text-[11px] text-spatial-secondary">
+                {selectedState?.geojson_boundary_note || statesData?.geojson_boundary_note}
+              </p>
+            )}
+            <p className="text-[11px] text-spatial-muted">
+              {statesData?.boundary_notice ||
+                "PROTOTYPE v0.1 — Synthetic Geospatial Estimates Only. Not a Government of India system."}
+            </p>
+          </div>
         </Card>
       </div>
     </div>

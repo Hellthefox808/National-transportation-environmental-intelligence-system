@@ -28,6 +28,7 @@ module "data" {
   db_max_allocated_storage = var.db_max_allocated_storage
   db_multi_az              = var.db_multi_az
   create_read_replica      = var.create_read_replica
+  enable_redis_cache       = var.enable_redis_cache
   redis_node_type          = var.redis_node_type
   redis_num_cache_clusters = var.redis_num_cache_clusters
 }

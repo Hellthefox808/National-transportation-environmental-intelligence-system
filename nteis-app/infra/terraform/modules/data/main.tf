@@ -57,11 +57,13 @@ resource "aws_db_instance" "read_replica" {
 }
 
 resource "aws_elasticache_subnet_group" "this" {
+  count      = var.enable_redis_cache ? 1 : 0
   name       = "${var.name_prefix}-redis-subnets"
   subnet_ids = var.private_db_subnet_ids
 }
 
 resource "aws_elasticache_replication_group" "this" {
+  count                      = var.enable_redis_cache ? 1 : 0
   replication_group_id       = "${var.name_prefix}-redis"
   description                = "NTEIS session and factor cache"
   engine                     = "redis"
@@ -69,7 +71,7 @@ resource "aws_elasticache_replication_group" "this" {
   node_type                  = var.redis_node_type
   num_cache_clusters         = var.redis_num_cache_clusters
   port                       = 6379
-  subnet_group_name          = aws_elasticache_subnet_group.this.name
+  subnet_group_name          = aws_elasticache_subnet_group.this[0].name
   security_group_ids         = [var.db_security_group_id]
   at_rest_encryption_enabled = true
   transit_encryption_enabled = true

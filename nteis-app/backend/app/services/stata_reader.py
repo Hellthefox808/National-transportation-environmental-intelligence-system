@@ -5,13 +5,25 @@ treated as synthetic prototype data only — no live government database
 access, no real citizen location histories.
 """
 
+import hashlib
 import math
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-import pandas as pd
+if TYPE_CHECKING:
+    import pandas as pd
 
 DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+
+
+def _import_pandas():
+    try:
+        import pandas as pd  # type: ignore
+        return pd
+    except Exception as exc:  # pragma: no cover - OS policy / missing binary guard
+        raise ValueError(
+            f"Stata DataFrame parser unavailable in this runtime: {exc}"
+        ) from exc
 
 
 class StataReader:
@@ -32,6 +44,11 @@ class StataReader:
         return candidate
 
     @classmethod
+    def compute_sha256(cls, data: bytes) -> str:
+        """Compute deterministic SHA-256 digest for upload provenance."""
+        return hashlib.sha256(data).hexdigest()
+
+    @classmethod
     def list_dta_files(cls) -> List[str]:
         """List all .dta files in the data directory."""
         if not DATA_DIR.exists():
@@ -43,8 +60,9 @@ class StataReader:
         cls,
         filename: str,
         limit: Optional[int] = None,
-    ) -> pd.DataFrame:
+    ) -> "pd.DataFrame":
         """Read a .dta file (or up to `limit` rows) into a pandas DataFrame."""
+        pd = _import_pandas()
         file_path = cls.resolve_safe_path(filename)
         if not file_path.exists():
             raise FileNotFoundError(f"Stata file not found: {filename}")
@@ -87,7 +105,9 @@ class StataReader:
             }
             value_labels = getattr(meta, "value_labels", {}) or {}
             read_types = getattr(meta, "readstat_variable_types", {}) or {}
-            data_types = {col: str(read_types.get(col, "unknown")) for col in variable_names}
+            data_types = {
+                col: str(read_types.get(col, "unknown")) for col in variable_names
+            }
         except Exception:
             df = cls.read_dta(filename)
             variable_names = list(df.columns)
@@ -110,6 +130,7 @@ class StataReader:
         cls, filename: str, limit: int = 10
     ) -> Dict[str, Any]:
         """Return a preview (first N rows) of a .dta file."""
+        pd = _import_pandas()
         info = cls.get_file_info(filename)
         preview_df = cls.read_dta(filename, limit=limit).head(limit)
         preview_records = preview_df.to_dict(orient="records")

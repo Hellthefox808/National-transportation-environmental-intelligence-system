@@ -16,6 +16,7 @@ db_allocated_storage     = 20
 db_max_allocated_storage = 100
 db_multi_az              = false
 create_read_replica      = false
+enable_redis_cache       = false
 redis_node_type          = "cache.t4g.micro"
 redis_num_cache_clusters = 1
 monthly_budget_limit_usd = 120

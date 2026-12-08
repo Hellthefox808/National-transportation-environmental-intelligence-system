@@ -5,12 +5,14 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
 from app.api.v1.auth import get_current_user, require_role
-from app.core.security import redact_sensitive_text
+from app.core.security import parse_uuid_or_none, redact_sensitive_text
+from app.db.mongo import MongoMetadataClient
+from app.db.supabase_client import SupabaseIntegration
 from app.schemas.stata import (
     StataFileInfo,
     StataIngestResponse,
@@ -119,6 +121,10 @@ def upload_stata_file(
             detail="Only direct safe .dta (Stata) filenames are accepted.",
         )
 
+    owner_uuid = parse_uuid_or_none(current_user.get("sub"))
+    if owner_uuid is not None:
+        SupabaseIntegration.validate_storage_object_key(str(owner_uuid), safe_filename)
+
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     try:
         save_path = StataReader.resolve_safe_path(safe_filename)
@@ -132,6 +138,7 @@ def upload_stata_file(
             detail="Stata file exceeds 10 MiB prototype upload limit.",
         )
 
+    sha256_checksum = StataReader.compute_sha256(contents)
     tmp_fd, tmp_name = tempfile.mkstemp(suffix=".dta", dir=str(DATA_DIR))
     tmp_path = Path(tmp_name)
     try:
@@ -156,10 +163,28 @@ def upload_stata_file(
             detail="Failed to process uploaded Stata dataset.",
         )
 
+    manifest_id: Optional[str] = None
+    if MongoMetadataClient.is_configured():
+        try:
+            manifest_id = MongoMetadataClient.record_ingestion_manifest(
+                filename=safe_filename,
+                variables=info["variable_names"],
+                record_count=info["observation_count"],
+                sha256_checksum=sha256_checksum,
+                actor_id=str(current_user.get("username", "unknown")),
+            )
+        except Exception as exc:
+            logger.warning(
+                "Optional Mongo ingestion manifest write skipped: %s",
+                redact_sensitive_text(str(exc)),
+            )
+
     return {
         "ingested": True,
         "filename": safe_filename,
         "records": info["observation_count"],
         "variables": info["variable_names"],
+        "sha256_checksum": sha256_checksum,
+        "mongo_manifest_id": manifest_id,
         "boundary_notice": BOUNDARY_NOTICE,
     }

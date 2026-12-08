@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 import sys
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -24,18 +24,20 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from sqlalchemy import (
+    Boolean,
     Column,
     DateTime,
     Float,
     ForeignKey,
     Index,
     Integer,
+    JSON,
     String,
     Text,
-    Boolean,
+    Uuid,
     create_engine,
 )
-from sqlalchemy.dialects.postgresql import UUID, JSONB
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from pipelines._base import SOURCE_DATASET, METHODOLOGY_VERSION, get_logger
@@ -55,6 +57,8 @@ def _database_url() -> str:
 def create_engine_from_url(database_url: Optional[str] = None):
     """Create a SQLAlchemy engine with connection pooling and pre-ping."""
     url = database_url or _database_url()
+    if url.startswith("sqlite"):
+        return create_engine(url, pool_pre_ping=True)
     return create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=10)
 
 
@@ -63,6 +67,10 @@ def make_session(database_url: Optional[str] = None):
     engine = create_engine_from_url(database_url)
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     return SessionLocal(), engine
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 class ProvenanceClass:
@@ -76,7 +84,7 @@ class EmissionFactor(Base):
 
     __tablename__ = "emission_factors"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     transport_mode = Column(String(50), nullable=False, index=True)
     vehicle_category = Column(String(50), nullable=True, index=True)
     fuel_category = Column(String(50), nullable=False, index=True)
@@ -85,11 +93,11 @@ class EmissionFactor(Base):
     unit = Column(String(20), nullable=False)
     methodology_version = Column(String(20), nullable=False)
     source = Column(Text, nullable=False)
-    effective_from = Column(DateTime, nullable=False)
-    effective_to = Column(DateTime, nullable=True)
+    effective_from = Column(DateTime(timezone=True), nullable=False)
+    effective_to = Column(DateTime(timezone=True), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
-    emission_factor_version = Column(String(20), nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    emission_factor_version = Column(String(20), nullable=True, default="v1.0-2026")
+    created_at = Column(DateTime(timezone=True), default=_utc_now, nullable=False)
 
     __table_args__ = (
         Index("ix_emission_factors_mode_pollutant", "transport_mode", "pollutant"),
@@ -101,7 +109,8 @@ class EmissionRecord(Base):
 
     __tablename__ = "emission_records"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_user_id = Column(Uuid(as_uuid=True), nullable=True, index=True)
     transport_mode = Column(String(50), nullable=False, index=True)
     vehicle_category = Column(String(50), nullable=True, index=True)
     fuel_category = Column(String(50), nullable=True, index=True)
@@ -112,16 +121,18 @@ class EmissionRecord(Base):
     emission_unit = Column(String(20), nullable=False)
     provenance_class = Column(String(20), nullable=False, index=True)
     methodology_version = Column(String(20), nullable=False)
-    emission_factor_id = Column(UUID(as_uuid=True), ForeignKey("emission_factors.id"), nullable=True)
-    emission_factor_version = Column(String(20), nullable=False)
+    emission_factor_id = Column(
+        Uuid(as_uuid=True), ForeignKey("emission_factors.id"), nullable=True
+    )
+    emission_factor_version = Column(String(20), nullable=True, default="v1.0-2026")
     reporting_period = Column(String(20), nullable=False)
-    calculation_timestamp = Column(DateTime, default=datetime.utcnow, nullable=False)
+    calculation_timestamp = Column(DateTime(timezone=True), default=_utc_now, nullable=False)
     source_dataset = Column(String(100), nullable=False)
     source_record_id = Column(String(100), nullable=True, index=True)
     quality_validation_status = Column(String(20), default="pending", nullable=False)
-    metadata = Column(JSONB, nullable=True)
+    extra_metadata = Column("metadata", JSON().with_variant(JSONB, "postgresql"), nullable=True)
     notes = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=_utc_now, nullable=False)
 
     __table_args__ = (
         Index("ix_emission_records_mode_period", "transport_mode", "reporting_period"),
@@ -135,7 +146,7 @@ class PipelineRun(Base):
 
     __tablename__ = "pipeline_runs"
 
-    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     pipeline_name = Column(String(100), nullable=False, index=True)
     transport_mode = Column(String(50), nullable=True, index=True)
     status = Column(String(20), nullable=False)  # started, completed, failed
@@ -148,10 +159,10 @@ class PipelineRun(Base):
     emission_factor_version = Column(String(20), nullable=False)
     source_dataset = Column(String(100), nullable=False)
     reporting_period = Column(String(20), nullable=False)
-    started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    completed_at = Column(DateTime, nullable=True)
+    started_at = Column(DateTime(timezone=True), default=_utc_now, nullable=False)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
     error_message = Column(Text, nullable=True)
-    metadata = Column(JSONB, nullable=True)
+    extra_metadata = Column("metadata", JSON().with_variant(JSONB, "postgresql"), nullable=True)
 
     __table_args__ = (
         Index("ix_pipeline_runs_mode_status", "transport_mode", "status"),

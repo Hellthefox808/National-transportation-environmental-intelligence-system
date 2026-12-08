@@ -36,7 +36,10 @@ api.interceptors.response.use(
   (response) => response,
   (error) => {
     const requestUrl = String(error.config?.url || "")
-    const isAuthRequest = requestUrl.includes("/auth/token")
+    const isAuthRequest =
+      requestUrl.includes("/auth/token") ||
+      requestUrl.includes("/auth/supabase/login") ||
+      requestUrl.includes("/auth/signup")
     if (error.response?.status === 401 && !isAuthRequest) {
       if (typeof window !== "undefined") {
         localStorage.removeItem("nteis_token")
@@ -73,6 +76,125 @@ export interface EmissionCalculationResponse {
   boundary_notice: string
 }
 
+export interface EVGridCalculationRequest {
+  electricity_kwh: number
+  grid_emission_factor_g_per_kwh: number
+  reporting_period: string
+  source_dataset: string
+}
+
+export interface EmissionRecordRow extends Record<string, unknown> {
+  id: string
+  owner_user_id?: string | null
+  transport_mode: string
+  vehicle_category?: string | null
+  fuel_category?: string | null
+  distance_km?: number | null
+  pollutant: string
+  emission_value: number
+  emission_unit: string
+  provenance_class: string
+  methodology_version: string
+  emission_factor_version?: string | null
+  reporting_period: string
+  source_dataset: string
+  quality_validation_status: string
+  calculation_timestamp: string
+  notes?: string | null
+}
+
+export interface EmissionRecordCreateResponse {
+  record: EmissionRecordRow
+  boundary_notice: string
+}
+
+export interface EmissionModeSummary {
+  transport_mode: string
+  record_count: number
+  pollutants_g: Record<string, number>
+  ghg_total_g: number
+  local_air_pollutant_total_g: number
+  provenance_classes: string[]
+}
+
+export interface EmissionSummaryResponse {
+  total_records: number
+  by_mode: EmissionModeSummary[]
+  by_provenance_class: Record<string, number>
+  boundary_notice: string
+}
+
+export interface IndicatorDefinition extends Record<string, unknown> {
+  indicator_id: string
+  indicator_name: string
+  transport_domain: string
+  definition: string
+  methodology: string
+  physical_unit: string
+  geographic_scope: string
+  temporal_resolution: string
+  applicable_standards: string[]
+  validation_rules: string[]
+  known_limitations: string
+  methodology_version: string
+  synthetic_prototype_only: boolean
+}
+
+export interface AlertRuleRow extends Record<string, unknown> {
+  id: string
+  rule_code: string
+  indicator_id: string
+  transport_mode: string
+  pollutant: string
+  threshold_value: number
+  unit: string
+  averaging_period: string
+  governing_reference: string
+  geographic_scope: string
+  rule_version: string
+  severity: string
+  explanation: string
+  is_active: boolean
+}
+
+export interface AlertEventRow extends Record<string, unknown> {
+  id: string
+  rule_code: string
+  transport_mode: string
+  pollutant: string
+  observed_value: number
+  threshold_value: number
+  unit: string
+  severity: string
+  provenance_class: string
+  synthetic: boolean
+  message: string
+  triggered_by?: string | null
+  created_at: string
+}
+
+export interface AuditLogRow extends Record<string, unknown> {
+  id: string
+  actor_id?: string | null
+  action: string
+  resource_type: string
+  resource_id?: string | null
+  details?: Record<string, unknown> | null
+  ip_address?: string | null
+  created_at: string
+}
+
+export interface ReportSummaryResponse {
+  report_title: string
+  generated_at: string
+  generated_by?: string
+  prototype_mode: boolean
+  synthetic_data_only: boolean
+  methodology_version: string
+  summary: EmissionSummaryResponse
+  limitations: string[]
+}
+
 export interface StataFileInfo {
   filename: string
   file_path: string
@@ -98,6 +220,8 @@ export interface StataIngestResponse {
   filename: string
   records: number
   variables: string[]
+  sha256_checksum?: string | null
+  mongo_manifest_id?: string | null
   boundary_notice: string
 }
 
@@ -108,12 +232,49 @@ export interface HealthStatus {
   prototype_mode: boolean
   synthetic_data_only: boolean
   live_gov_db_access: boolean
+  integrations?: Record<string, string>
 }
 
 export interface User {
+  id?: string
   username: string
   role: string
+  provider?: string
   prototype_mode: boolean
+}
+
+export interface AuthProvidersStatus {
+  prototype_mode: boolean
+  supabase_configured: boolean
+  supabase_url?: string | null
+  local_signup_enabled: boolean
+  password_policy: {
+    min_length: number
+    requires_upper_lower_digit: boolean
+  }
+}
+
+export interface SignupPayload {
+  email: string
+  password: string
+  username?: string
+  full_name?: string
+  provider: "auto" | "supabase" | "local"
+}
+
+export interface SignupResult {
+  access_token?: string | null
+  token_type: string
+  requires_email_confirmation: boolean
+  auth_provider: string
+  user: {
+    id?: string
+    email: string
+    username: string
+    full_name?: string | null
+    role: string
+  }
+  message: string
 }
 
 export async function calculateEmissions(
@@ -123,17 +284,111 @@ export async function calculateEmissions(
   return response.data
 }
 
+export async function calculateEvGridEmissions(
+  request: EVGridCalculationRequest,
+): Promise<EmissionCalculationResponse> {
+  const response = await api.post("/emissions/calculate/ev-grid", request)
+  return response.data
+}
+
+export async function createEmissionRecord(
+  request: EmissionCalculationRequest,
+): Promise<EmissionRecordCreateResponse> {
+  const response = await api.post("/emissions/records", request)
+  return response.data
+}
+
+export async function listEmissionRecords(params?: {
+  mode?: string
+  pollutant?: string
+  reporting_period?: string
+  limit?: number
+  offset?: number
+}): Promise<EmissionRecordRow[]> {
+  const response = await api.get("/emissions/records", { params })
+  return response.data
+}
+
+export async function getEmissionSummary(
+  mode?: string,
+): Promise<EmissionSummaryResponse> {
+  const response = await api.get("/emissions/records/summary", {
+    params: mode && mode !== "all" ? { mode } : undefined,
+  })
+  return response.data
+}
+
 export async function generateSyntheticDataset() {
   const response = await api.post("/emissions/synthetic/generate")
   return response.data
 }
 
-export async function listEmissionFactors() {
-  const response = await api.get("/emissions/factors")
+export async function listEmissionFactors(mode?: string) {
+  const response = await api.get("/emissions/factors", {
+    params: mode && mode !== "all" ? { mode } : undefined,
+  })
   return response.data
 }
 
-export async function healthCheck() {
+export async function listIndicators(
+  domain?: string,
+): Promise<IndicatorDefinition[]> {
+  const response = await api.get("/indicators", {
+    params: domain && domain !== "all" ? { domain } : undefined,
+  })
+  return response.data
+}
+
+export async function listAlertRules(mode?: string): Promise<AlertRuleRow[]> {
+  const response = await api.get("/alerts/rules", {
+    params: mode && mode !== "all" ? { mode } : undefined,
+  })
+  return response.data
+}
+
+export async function evaluateAlerts(payload: {
+  transport_mode: string
+  pollutant: string
+  observed_value: number
+  unit?: string
+  source_dataset?: string
+}) {
+  const response = await api.post("/alerts/evaluate", {
+    unit: "g",
+    source_dataset: "synthetic",
+    ...payload,
+  })
+  return response.data
+}
+
+export async function listAlertEvents(limit = 50): Promise<AlertEventRow[]> {
+  const response = await api.get("/alerts/events", { params: { limit } })
+  return response.data
+}
+
+export async function getReportSummary(
+  mode?: string,
+): Promise<ReportSummaryResponse> {
+  const response = await api.get("/reports/summary", {
+    params: mode && mode !== "all" ? { mode } : undefined,
+  })
+  return response.data
+}
+
+export async function exportReportCsv(mode?: string): Promise<string> {
+  const response = await api.get("/reports/export", {
+    params: { format: "csv", ...(mode && mode !== "all" ? { mode } : {}) },
+    responseType: "text",
+  })
+  return response.data
+}
+
+export async function listAuditLogs(limit = 50): Promise<AuditLogRow[]> {
+  const response = await api.get("/audit/logs", { params: { limit } })
+  return response.data
+}
+
+export async function healthCheck(): Promise<HealthStatus> {
   const response = await api.get("/health")
   return response.data
 }
@@ -145,6 +400,24 @@ export async function login(username: string, password: string) {
   const response = await api.post("/auth/token", formData, {
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
   })
+  return response.data
+}
+
+export async function getAuthProviders(): Promise<AuthProvidersStatus> {
+  const response = await api.get("/auth/providers")
+  return response.data
+}
+
+export async function loginSupabase(payload: {
+  email: string
+  password: string
+}) {
+  const response = await api.post("/auth/supabase/login", payload)
+  return response.data
+}
+
+export async function signupAccount(payload: SignupPayload): Promise<SignupResult> {
+  const response = await api.post("/auth/signup", payload)
   return response.data
 }
 
@@ -195,6 +468,7 @@ export interface IndiaStateProperties {
   maritime_emissions_kt: number
   total_emissions_kt: number
   ev_share_pct: number
+  data_basis?: string
   provenance_class: string
   methodology_version: string
   synthetic: boolean
@@ -225,6 +499,7 @@ export interface IndiaStatesGeoJSONResponse {
     provenance_class: string
     synthetic: boolean
   }
+  geojson_boundary_note?: string
   boundary_notice: string
 }
 
@@ -271,6 +546,7 @@ export interface IndiaNetworkGeoJSONResponse {
 
 export interface IndiaStateDetailResponse extends IndiaStateProperties {
   hubs: IndiaHubProperties[]
+  geojson_boundary_note?: string
   boundary_notice: string
 }
 

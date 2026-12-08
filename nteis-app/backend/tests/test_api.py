@@ -407,3 +407,503 @@ def test_readiness_endpoint_and_validation_correlation_id(monkeypatch):
     assert invalid.status_code == 422
     assert invalid.headers.get("X-Correlation-ID") == cid
     assert invalid.json().get("correlation_id") == cid
+
+
+def test_unified_factors_e20_aviation_maritime_and_ev_grid():
+    headers = _auth_headers()
+
+    e20 = client.post(
+        "/api/v1/emissions/calculate",
+        headers=headers,
+        json={
+            "transport_mode": "road",
+            "vehicle_category": "passenger car",
+            "fuel_category": "E20",
+            "distance_km": 100.0,
+            "pollutant": "CO2",
+            "reporting_period": "2026-12",
+            "source_dataset": "synthetic_prototype_v0.1",
+        },
+    )
+    assert e20.status_code == 200
+    assert e20.json()["calculation"]["emission_value"] == 10800.0
+
+    avi_hc = client.post(
+        "/api/v1/emissions/calculate",
+        headers=headers,
+        json={
+            "transport_mode": "aviation",
+            "distance_km": 200.0,
+            "is_international": False,
+            "pollutant": "HC",
+            "reporting_period": "2026-12",
+            "source_dataset": "synthetic",
+        },
+    )
+    assert avi_hc.status_code == 200
+    assert avi_hc.json()["calculation"]["emission_value"] == 2.0
+
+    mar_pm = client.post(
+        "/api/v1/emissions/calculate",
+        headers=headers,
+        json={
+            "transport_mode": "maritime",
+            "distance_km": 100.0,
+            "is_international": True,
+            "pollutant": "PM",
+            "reporting_period": "2026-12",
+            "source_dataset": "synthetic",
+        },
+    )
+    assert mar_pm.status_code == 200
+    assert mar_pm.json()["calculation"]["emission_value"] == 1.2
+
+    ev_grid = client.post(
+        "/api/v1/emissions/calculate/ev-grid",
+        headers=headers,
+        json={
+            "electricity_kwh": 25.0,
+            "grid_emission_factor_g_per_kwh": 710.0,
+            "reporting_period": "2026-12",
+            "source_dataset": "synthetic",
+        },
+    )
+    assert ev_grid.status_code == 200
+    assert ev_grid.json()["calculation"]["emission_value"] == 17750.0
+    assert "NOT tailpipe" in ev_grid.json()["calculation"]["notes"]
+
+
+def test_owner_isolation_indicators_alerts_reports_and_audit_rbac(monkeypatch):
+    from datetime import datetime, timezone
+    import uuid
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db.base import Base
+    from app.db.session import get_db
+    from app.models.emission import EmissionFactor, SpatialCorridorAnchor
+
+    mem_engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=mem_engine)
+    Base.metadata.create_all(bind=mem_engine)
+
+    with TestingSessionLocal() as db:
+        db.add(
+            EmissionFactor(
+                id=uuid.uuid4(),
+                transport_mode="road",
+                vehicle_category="passenger car",
+                fuel_category="petrol",
+                pollutant="CO2",
+                value=120.0,
+                unit="g/km",
+                methodology_version="v1.0-2026",
+                emission_factor_version="v1.0-2026",
+                source="PROTOTYPE SYNTHETIC",
+                effective_from=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                is_active=True,
+            )
+        )
+        db.add(
+            SpatialCorridorAnchor(
+                anchor_code="TEST-DEL-01",
+                state_name="Delhi (NCT)",
+                region="North",
+                transport_mode="road",
+                latitude=28.6139,
+                longitude=77.2090,
+                intensity_kt=18600.0,
+                provenance_class="ESTIMATED",
+                synthetic=True,
+            )
+        )
+        db.commit()
+
+    def _override_db():
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    ext_secret = "external-owner-isolation-test-secret-32c"
+    monkeypatch.setattr(settings, "SUPABASE_JWT_SECRET", ext_secret)
+
+    def _ext_headers(sub: str, role: str) -> dict:
+        tok = jwt.encode(
+            {
+                "sub": sub,
+                "email": f"{sub[:8]}@example.org",
+                "aud": "authenticated",
+                "exp": int(datetime.now(timezone.utc).timestamp()) + 300,
+                "app_metadata": {"role": role},
+            },
+            ext_secret,
+            algorithm="HS256",
+        )
+        return {"Authorization": f"Bearer {tok}"}
+
+    user_a = "11111111-1111-4111-8111-111111111111"
+    user_b = "22222222-2222-4222-8222-222222222222"
+    auditor_id = "33333333-3333-4333-8333-333333333333"
+
+    app.dependency_overrides[get_db] = _override_db
+    try:
+        # DB-backed factors & anchors
+        fac = client.get("/api/v1/emissions/factors", headers=_ext_headers(user_a, "viewer"))
+        assert fac.status_code == 200
+        assert len(fac.json()) == 1
+
+        anc = client.get(
+            "/api/v1/geospatial/india/anchors?mode=road",
+            headers=_ext_headers(user_a, "viewer"),
+        )
+        assert anc.status_code == 200
+        assert anc.json()["source"] == "database"
+        assert anc.json()["anchors"][0]["anchor_code"] == "TEST-DEL-01"
+
+        # User A creates a high-CO2 road record -> linked to DB factor & owned by user_a
+        rec_a = client.post(
+            "/api/v1/emissions/records",
+            headers=_ext_headers(user_a, "analyst"),
+            json={
+                "transport_mode": "road",
+                "vehicle_category": "passenger car",
+                "fuel_category": "petrol",
+                "distance_km": 2500.0,
+                "pollutant": "CO2",
+                "reporting_period": "2026-12",
+                "source_dataset": "synthetic",
+            },
+        )
+        assert rec_a.status_code == 201
+        assert rec_a.json()["record"]["owner_user_id"] == user_a
+        assert rec_a.json()["record"]["emission_factor_id"] is not None
+
+        # User B sees 0 records; User A sees 1; Auditor sees 1
+        list_b = client.get("/api/v1/emissions/records", headers=_ext_headers(user_b, "analyst"))
+        assert list_b.status_code == 200
+        assert len(list_b.json()) == 0
+
+        list_a = client.get("/api/v1/emissions/records", headers=_ext_headers(user_a, "analyst"))
+        assert list_a.status_code == 200
+        assert len(list_a.json()) == 1
+
+        list_aud = client.get(
+            "/api/v1/emissions/records", headers=_ext_headers(auditor_id, "auditor")
+        )
+        assert list_aud.status_code == 200
+        assert len(list_aud.json()) == 1
+
+        # Indicators, Alerts & Reports
+        ind = client.get("/api/v1/indicators?domain=road", headers=_ext_headers(user_a, "viewer"))
+        assert ind.status_code == 200
+        assert len(ind.json()) >= 2
+
+        rules = client.get("/api/v1/alerts/rules", headers=_ext_headers(user_a, "viewer"))
+        assert rules.status_code == 200
+        assert len(rules.json()) >= 2
+
+        ev = client.post(
+            "/api/v1/alerts/evaluate",
+            headers=_ext_headers(user_a, "analyst"),
+            json={
+                "transport_mode": "road",
+                "pollutant": "CO2",
+                "observed_value": 300000.0,
+                "unit": "g",
+                "source_dataset": "synthetic",
+            },
+        )
+        assert ev.status_code == 200
+        assert ev.json()["triggered_count"] == 1
+
+        rep_json = client.get(
+            "/api/v1/reports/summary", headers=_ext_headers(user_a, "analyst")
+        )
+        assert rep_json.status_code == 200
+        assert rep_json.json()["summary"]["total_records"] == 1
+
+        rep_csv = client.get(
+            "/api/v1/reports/export?format=csv", headers=_ext_headers(user_a, "analyst")
+        )
+        assert rep_csv.status_code == 200
+        assert "text/csv" in rep_csv.headers["content-type"]
+        assert "300000.0" in rep_csv.text
+
+        # Audit logs forbidden for analyst/viewer, allowed for auditor
+        assert (
+            client.get("/api/v1/audit/logs", headers=_ext_headers(user_a, "analyst")).status_code
+            == 403
+        )
+        aud_logs = client.get(
+            "/api/v1/audit/logs", headers=_ext_headers(auditor_id, "auditor")
+        )
+        assert aud_logs.status_code == 200
+        assert len(aud_logs.json()) >= 1
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_jwks_key_rotation_refreshes_cache(monkeypatch):
+    from datetime import datetime, timezone
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    import app.core.security as sec
+
+    sec._jwks_cache.clear()
+    monkeypatch.setattr(settings, "SUPABASE_JWT_SECRET", None)
+    monkeypatch.setattr(settings, "AUTH_JWKS_URL", "https://auth.example.test/jwks.json")
+
+    priv1 = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    priv2 = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk1 = jwt.algorithms.RSAAlgorithm.to_jwk(priv1.public_key(), as_dict=True)
+    jwk1["kid"] = "kid-1"
+    jwk2 = jwt.algorithms.RSAAlgorithm.to_jwk(priv2.public_key(), as_dict=True)
+    jwk2["kid"] = "kid-2"
+
+    fetches = {"count": 0}
+
+    class _FakeResp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    def _fake_get(url, timeout=3.0):
+        fetches["count"] += 1
+        return _FakeResp({"keys": [jwk1]} if fetches["count"] == 1 else {"keys": [jwk1, jwk2]})
+
+    monkeypatch.setattr(sec.httpx, "get", _fake_get)
+
+    tok1 = jwt.encode(
+        {
+            "sub": "u1",
+            "aud": "authenticated",
+            "exp": int(datetime.now(timezone.utc).timestamp()) + 300,
+        },
+        priv1,
+        algorithm="RS256",
+        headers={"kid": "kid-1"},
+    )
+    tok2 = jwt.encode(
+        {
+            "sub": "u2",
+            "aud": "authenticated",
+            "exp": int(datetime.now(timezone.utc).timestamp()) + 300,
+        },
+        priv2,
+        algorithm="RS256",
+        headers={"kid": "kid-2"},
+    )
+
+    assert sec.decode_external_token(tok1)["sub"] == "u1"
+    assert sec.decode_external_token(tok1)["sub"] == "u1"
+    assert fetches["count"] == 1  # cached
+
+    # Unknown kid triggers automatic rotation refresh
+    assert sec.decode_external_token(tok2)["sub"] == "u2"
+    assert fetches["count"] == 2
+    sec._jwks_cache.clear()
+
+
+def test_local_signup_login_and_supabase_es256_jwks_flow(monkeypatch):
+    import base64
+    from datetime import datetime, timezone
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    import app.core.security as sec
+    import app.api.v1.auth as auth_mod
+    from app.db.base import Base
+    from app.db.session import get_db
+
+    mem_engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=mem_engine)
+    Base.metadata.create_all(bind=mem_engine)
+
+    def _override_db():
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_db
+    auth_mod._auth_attempts.clear()
+    try:
+        prov = client.get("/api/v1/auth/providers")
+        assert prov.status_code == 200
+        assert prov.json()["password_policy"]["min_length"] == 12
+
+        # Weak password rejected
+        weak = client.post(
+            "/api/v1/auth/signup",
+            json={
+                "email": "weak@example.org",
+                "password": "short",
+                "username": "weakuser",
+                "provider": "local",
+            },
+        )
+        assert weak.status_code == 422
+
+        # Local DB signup creates viewer account and issues verifiable token
+        strong_pw = "NteisSecure2026!"
+        created = client.post(
+            "/api/v1/auth/signup",
+            json={
+                "email": "researcher@example.edu",
+                "password": strong_pw,
+                "username": "sbu_researcher",
+                "full_name": "SBU Researcher",
+                "provider": "local",
+            },
+        )
+        assert created.status_code == 201
+        cjson = created.json()
+        assert cjson["auth_provider"] == "local"
+        assert cjson["user"]["role"] == "viewer"
+        assert cjson["access_token"]
+
+        # Duplicate email rejected cleanly
+        dup = client.post(
+            "/api/v1/auth/signup",
+            json={
+                "email": "researcher@example.edu",
+                "password": strong_pw,
+                "username": "sbu_other",
+                "provider": "local",
+            },
+        )
+        assert dup.status_code == 409
+
+        # Sign in via OAuth2 form using either username or email
+        tok_resp = client.post(
+            "/api/v1/auth/token",
+            data={"username": "researcher@example.edu", "password": strong_pw},
+        )
+        assert tok_resp.status_code == 200
+        me_resp = client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {tok_resp.json()['access_token']}"},
+        )
+        assert me_resp.status_code == 200
+        assert me_resp.json()["username"] == "sbu_researcher"
+        assert me_resp.json()["role"] == "viewer"
+
+        # Supabase ES256 signup & login verified via JWKS
+        priv_ec = ec.generate_private_key(ec.SECP256R1())
+        nums = priv_ec.public_key().public_numbers()
+
+        def _b64(n: int) -> str:
+            return base64.urlsafe_b64encode(n.to_bytes(32, "big")).rstrip(b"=").decode()
+
+        ec_jwk = {
+            "kty": "EC",
+            "crv": "P-256",
+            "alg": "ES256",
+            "kid": "supa-ec-1",
+            "x": _b64(nums.x),
+            "y": _b64(nums.y),
+        }
+        sec._jwks_cache.clear()
+        monkeypatch.setattr(settings, "SUPABASE_URL", "https://supa.example.test")
+        monkeypatch.setattr(settings, "SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test_key")
+        monkeypatch.setattr(settings, "AUTH_JWKS_URL", "https://supa.example.test/jwks.json")
+        monkeypatch.setattr(settings, "SUPABASE_JWT_SECRET", "unused-hs256-secret-32-chars!!")
+
+        supa_uuid = "44444444-4444-4444-8444-444444444444"
+        supa_jwt = jwt.encode(
+            {
+                "sub": supa_uuid,
+                "email": "cloud@example.edu",
+                "aud": "authenticated",
+                "exp": int(datetime.now(timezone.utc).timestamp()) + 300,
+                "app_metadata": {"role": "analyst"},
+            },
+            priv_ec,
+            algorithm="ES256",
+            headers={"kid": "supa-ec-1"},
+        )
+
+        class _MockResp:
+            def __init__(self, code, data):
+                self.status_code = code
+                self._data = data
+                self.headers = {"content-type": "application/json"}
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self._data
+
+        monkeypatch.setattr(
+            sec.httpx, "get", lambda url, timeout=3.0: _MockResp(200, {"keys": [ec_jwk]})
+        )
+        monkeypatch.setattr(
+            auth_mod.httpx,
+            "post",
+            lambda url, headers=None, json=None, timeout=8.0: (
+                _MockResp(
+                    200,
+                    {
+                        "id": supa_uuid,
+                        "email": "cloud@example.edu",
+                        "user": {"id": supa_uuid, "email": "cloud@example.edu"},
+                    },
+                )
+                if "/signup" in url
+                else _MockResp(
+                    200,
+                    {
+                        "access_token": supa_jwt,
+                        "user": {
+                            "id": supa_uuid,
+                            "email": "cloud@example.edu",
+                            "app_metadata": {"role": "analyst"},
+                        },
+                    },
+                )
+            ),
+        )
+
+        supa_signup = client.post(
+            "/api/v1/auth/signup",
+            json={
+                "email": "cloud@example.edu",
+                "password": strong_pw,
+                "provider": "supabase",
+            },
+        )
+        assert supa_signup.status_code == 201
+        assert supa_signup.json()["requires_email_confirmation"] is True
+
+        supa_login = client.post(
+            "/api/v1/auth/supabase/login",
+            json={"email": "cloud@example.edu", "password": strong_pw},
+        )
+        assert supa_login.status_code == 200
+        assert supa_login.json()["user"]["role"] == "analyst"
+
+        sec._jwks_cache.clear()
+    finally:
+        auth_mod._auth_attempts.clear()
+        app.dependency_overrides.pop(get_db, None)
+
+

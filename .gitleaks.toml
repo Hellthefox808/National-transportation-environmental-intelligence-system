@@ -1,0 +1,24 @@
+# Gitleaks configuration extending built-in rules while allowlisting documented synthetic test fixtures.
+title = "NTEIS Gitleaks Secret Scan Config"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Documented non-secret prototype/CI test placeholders (including historical commits)"
+regexTarget = "secret"
+regexes = [
+    '''^sbp_abcdefgh123456$''',
+    '''^tok_12345\.abcde$''',
+    '''^sb_publishable_test_key$''',
+    '''^nteis_dev_only_change_in_production$''',
+    '''^dev-only-change-in-production$''',
+    '''^ci-ephemeral-test-secret-key-min-32-chars-only$''',
+    '''^ci-smoke-test-secret-key-min-32-chars-only$''',
+    '''^nteis_ci_ephemeral_password$''',
+    '''^external-supabase-jwt-test-secret-32chars$''',
+    '''^admin_dev_change_in_production$''',
+    '''^analyst_dev_change_in_production$''',
+    '''^admin_dev_change_me$''',
+    '''^analyst_dev_change_me$''',
+]

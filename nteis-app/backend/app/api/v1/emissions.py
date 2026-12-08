@@ -1,5 +1,6 @@
 """Emission calculation and records API routes."""
 
+from collections import defaultdict
 from datetime import datetime, timezone
 import logging
 from typing import Any, Dict, List, Optional
@@ -9,19 +10,23 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.v1.auth import get_current_user, require_role
-from app.core.security import redact_sensitive_text
+from app.core.security import parse_uuid_or_none, redact_sensitive_text
 from app.db.session import get_db
-from app.models.emission import AuditLog, EmissionRecord
+from app.models.emission import AuditLog, EmissionFactor, EmissionRecord
 from app.schemas.emission import (
     EmissionCalculationRequest,
     EmissionFactorRead,
     EmissionRecordRead,
+    EVGridCalculationRequest,
 )
 from app.services.emission_engine import CalculationResult, EmissionEngine
 from app.services.synthetic_data import generate_synthetic_dataset
 
 router = APIRouter()
 logger = logging.getLogger("nteis.api.emissions")
+
+ALLOWED_SYNTHETIC_DATASETS = frozenset({"synthetic", "synthetic_prototype_v0.1"})
+GHG_POLLUTANTS = frozenset({"CO2", "CH4", "N2O"})
 
 BOUNDARY_NOTICE = (
     "Result is ESTIMATED, not MEASURED. "
@@ -30,15 +35,19 @@ BOUNDARY_NOTICE = (
 )
 
 
-def _compute_deterministic(request: EmissionCalculationRequest) -> CalculationResult:
-    if request.source_dataset != "synthetic":
+def _validate_synthetic_source(source_dataset: str) -> None:
+    if source_dataset not in ALLOWED_SYNTHETIC_DATASETS:
         raise HTTPException(
             status_code=400,
             detail=(
-                "Prototype only accepts source_dataset='synthetic'. "
-                "Live government data access is not authorized."
+                "Prototype only accepts source_dataset='synthetic' or "
+                "'synthetic_prototype_v0.1'. Live government data access is not authorized."
             ),
         )
+
+
+def _compute_deterministic(request: EmissionCalculationRequest) -> CalculationResult:
+    _validate_synthetic_source(request.source_dataset)
 
     if request.distance_km is None:
         raise HTTPException(
@@ -74,6 +83,37 @@ def _compute_deterministic(request: EmissionCalculationRequest) -> CalculationRe
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+def _lookup_factor_id(db: Session, payload: EmissionCalculationRequest):
+    try:
+        q = db.query(EmissionFactor).filter(
+            EmissionFactor.is_active.is_(True),
+            func.lower(EmissionFactor.transport_mode) == payload.transport_mode.lower(),
+            func.lower(EmissionFactor.pollutant) == payload.pollutant.lower(),
+        )
+        if payload.transport_mode == "road":
+            if payload.vehicle_category:
+                q = q.filter(
+                    func.lower(EmissionFactor.vehicle_category)
+                    == payload.vehicle_category.lower()
+                )
+            if payload.fuel_category:
+                q = q.filter(
+                    func.lower(EmissionFactor.fuel_category) == payload.fuel_category.lower()
+                )
+        factor = q.first()
+        return factor.id if factor is not None else None
+    except Exception:
+        return None
+
+
+def _apply_owner_scope(query, current_user: Dict[str, Any]):
+    caller_uuid = parse_uuid_or_none(current_user.get("sub"))
+    role = str(current_user.get("role", "")).lower()
+    if caller_uuid is not None and role not in {"administrator", "auditor"}:
+        return query.filter(EmissionRecord.owner_user_id == caller_uuid)
+    return query
+
+
 @router.post(
     "/emissions/calculate",
     response_model=Dict[str, Any],
@@ -86,7 +126,7 @@ async def calculate_emissions(
 ):
     """Calculate emissions for a transportation activity.
 
-    Prototype boundary: source_dataset must be 'synthetic'.
+    Prototype boundary: source_dataset must be synthetic.
     Results are ESTIMATED, not MEASURED. Not conclusive evidence of legal violations.
     """
     result = _compute_deterministic(request)
@@ -99,6 +139,40 @@ async def calculate_emissions(
             "notes": result.notes,
             "calculation_inputs": result.calculation_inputs,
         },
+        "boundary_notice": BOUNDARY_NOTICE,
+    }
+
+
+@router.post(
+    "/emissions/calculate/ev-grid",
+    response_model=Dict[str, Any],
+    tags=["emissions"],
+    summary="Calculate upstream grid-adjusted electricity emissions for EVs",
+)
+async def calculate_ev_grid(
+    request: EVGridCalculationRequest,
+    current_user=Depends(get_current_user),
+):
+    """Calculate upstream electricity emissions for EVs (never labelled as tailpipe)."""
+    _validate_synthetic_source(request.source_dataset)
+    try:
+        result = EmissionEngine.calculate_ev_grid_adjusted(
+            electricity_kwh=request.electricity_kwh,
+            grid_emission_factor_g_per_kwh=request.grid_emission_factor_g_per_kwh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    return {
+        "calculation": {
+            "emission_value": result.emission_value,
+            "emission_unit": result.emission_unit,
+            "provenance_class": result.provenance_class,
+            "methodology_version": result.methodology_version,
+            "notes": result.notes,
+            "calculation_inputs": result.calculation_inputs,
+        },
+        "reporting_period": request.reporting_period,
         "boundary_notice": BOUNDARY_NOTICE,
     }
 
@@ -118,11 +192,16 @@ def create_emission_record(
 ):
     """Compute emissions server-side and persist record + audit event transactionally."""
     result = _compute_deterministic(payload)
+    owner_uuid = parse_uuid_or_none(current_user.get("sub"))
+    factor_id = _lookup_factor_id(db, payload)
+
     record_meta = dict(payload.metadata or {})
     record_meta["synthetic"] = True
     record_meta["inputs"] = result.calculation_inputs
+    record_meta["actor"] = current_user.get("username")
 
     record = EmissionRecord(
+        owner_user_id=owner_uuid,
         transport_mode=payload.transport_mode,
         vehicle_category=payload.vehicle_category,
         fuel_category=payload.fuel_category,
@@ -133,11 +212,14 @@ def create_emission_record(
         emission_unit=result.emission_unit,
         provenance_class=result.provenance_class,
         methodology_version=result.methodology_version,
+        emission_factor_id=factor_id,
+        emission_factor_version=EmissionEngine.METHODOLOGY_VERSION,
         reporting_period=payload.reporting_period,
         calculation_timestamp=datetime.now(timezone.utc),
         source_dataset=payload.source_dataset,
         quality_validation_status="validated",
         extra_metadata=record_meta,
+        notes=result.notes,
     )
     try:
         db.add(record)
@@ -184,22 +266,28 @@ def create_emission_record(
 )
 def list_emission_records(
     mode: Optional[str] = Query(None, description="road | aviation | maritime"),
-    pollutant: Optional[str] = Query(None, description="CO2 | NOx | PM | SOx"),
+    pollutant: Optional[str] = Query(None, description="CO2 | NOx | PM | SOx | HC | CO"),
     reporting_period: Optional[str] = Query(None),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
-    """Query persisted emission records safely with bounded pagination."""
+    """Query persisted emission records safely with owner scoping and bounded pagination."""
     try:
-        query = db.query(EmissionRecord)
+        query = _apply_owner_scope(db.query(EmissionRecord), current_user)
         if mode:
-            query = query.filter(func.lower(EmissionRecord.transport_mode) == mode.strip().lower())
+            query = query.filter(
+                func.lower(EmissionRecord.transport_mode) == mode.strip().lower()
+            )
         if pollutant:
-            query = query.filter(func.lower(EmissionRecord.pollutant) == pollutant.strip().lower())
+            query = query.filter(
+                func.lower(EmissionRecord.pollutant) == pollutant.strip().lower()
+            )
         if reporting_period:
-            query = query.filter(EmissionRecord.reporting_period == reporting_period.strip())
+            query = query.filter(
+                EmissionRecord.reporting_period == reporting_period.strip()
+            )
         rows = (
             query.order_by(EmissionRecord.created_at.desc())
             .offset(offset)
@@ -216,6 +304,94 @@ def list_emission_records(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database unavailable for reading emission records.",
         )
+
+
+@router.get(
+    "/emissions/records/summary",
+    response_model=Dict[str, Any],
+    tags=["emissions"],
+    summary="Deterministic modal and pollutant summary of persisted records",
+)
+def summarize_persisted_records(
+    mode: Optional[str] = Query(None, description="road | aviation | maritime"),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """Aggregate persisted records without mixing GHG, local pollutants, or provenance."""
+    try:
+        query = _apply_owner_scope(db.query(EmissionRecord), current_user)
+        if mode:
+            query = query.filter(
+                func.lower(EmissionRecord.transport_mode) == mode.strip().lower()
+            )
+        rows = query.order_by(EmissionRecord.created_at.desc()).limit(2000).all()
+    except Exception as exc:
+        logger.warning(
+            "Failed to summarize emission records: %s",
+            redact_sensitive_text(str(exc)),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database unavailable for summarizing emission records.",
+        )
+
+    by_mode: Dict[str, Dict[str, Any]] = {}
+    by_provenance: Dict[str, int] = defaultdict(int)
+    pollutant_buckets: Dict[str, Dict[str, float]] = defaultdict(
+        lambda: {"ghg_g": 0.0, "local_air_pollutant_g": 0.0}
+    )
+
+    for row in rows:
+        m = str(row.transport_mode)
+        p = str(row.pollutant)
+        prov = str(row.provenance_class)
+        val = float(row.emission_value or 0.0)
+        by_provenance[prov] += 1
+
+        bucket = by_mode.setdefault(
+            m,
+            {
+                "transport_mode": m,
+                "record_count": 0,
+                "pollutants": {},
+                "provenance_classes": set(),
+            },
+        )
+        bucket["record_count"] += 1
+        bucket["provenance_classes"].add(prov)
+        bucket["pollutants"][p] = round(bucket["pollutants"].get(p, 0.0) + val, 4)
+
+        if p in GHG_POLLUTANTS:
+            pollutant_buckets[m]["ghg_g"] = round(
+                pollutant_buckets[m]["ghg_g"] + val, 4
+            )
+        else:
+            pollutant_buckets[m]["local_air_pollutant_g"] = round(
+                pollutant_buckets[m]["local_air_pollutant_g"] + val, 4
+            )
+
+    mode_rows = []
+    for m in sorted(by_mode):
+        item = by_mode[m]
+        mode_rows.append(
+            {
+                "transport_mode": m,
+                "record_count": item["record_count"],
+                "pollutants_g": item["pollutants"],
+                "ghg_total_g": pollutant_buckets[m]["ghg_g"],
+                "local_air_pollutant_total_g": pollutant_buckets[m][
+                    "local_air_pollutant_g"
+                ],
+                "provenance_classes": sorted(item["provenance_classes"]),
+            }
+        )
+
+    return {
+        "total_records": len(rows),
+        "by_mode": mode_rows,
+        "by_provenance_class": dict(by_provenance),
+        "boundary_notice": BOUNDARY_NOTICE,
+    }
 
 
 @router.post(
@@ -242,21 +418,10 @@ async def generate_synthetic(
     }
 
 
-@router.get(
-    "/emissions/factors",
-    response_model=List[EmissionFactorRead],
-    tags=["emissions"],
-    summary="List emission factors (versioned registry)",
-)
-async def list_emission_factors(
-    mode: Optional[str] = Query(None, description="road | aviation | maritime"),
-    pollutant: Optional[str] = Query(None, description="CO2 | NOx | PM | SOx"),
-    limit: int = Query(100, ge=1, le=500),
-    offset: int = Query(0, ge=0),
-    current_user=Depends(get_current_user),
-):
-    """List registered emission factors with optional filtering and pagination."""
-    factors = []
+def _registry_fallback_factors(
+    mode: Optional[str], pollutant: Optional[str]
+) -> List[Dict[str, Any]]:
+    factors: List[Dict[str, Any]] = []
     for key, pollutants in EmissionEngine.DEFAULT_FACTORS.items():
         parts = key.split("_", 2)
         t_mode = parts[0]
@@ -283,9 +448,54 @@ async def list_emission_factors(
                     "value": value,
                     "unit": "g/km",
                     "methodology_version": EmissionEngine.METHODOLOGY_VERSION,
+                    "emission_factor_version": EmissionEngine.METHODOLOGY_VERSION,
                     "source": "synthetic_prototype_registry",
                     "effective_from": "2026-01-01T00:00:00",
                     "effective_to": None,
                 }
             )
-    return factors[offset : offset + limit]
+    return factors
+
+
+@router.get(
+    "/emissions/factors",
+    response_model=List[EmissionFactorRead],
+    tags=["emissions"],
+    summary="List emission factors (versioned registry)",
+)
+def list_emission_factors(
+    mode: Optional[str] = Query(None, description="road | aviation | maritime"),
+    pollutant: Optional[str] = Query(None, description="CO2 | NOx | PM | SOx | HC | CO"),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """List active DB-registered emission factors, falling back to prototype registry."""
+    try:
+        query = db.query(EmissionFactor).filter(EmissionFactor.is_active.is_(True))
+        if mode:
+            query = query.filter(
+                func.lower(EmissionFactor.transport_mode) == mode.strip().lower()
+            )
+        if pollutant:
+            query = query.filter(
+                func.lower(EmissionFactor.pollutant) == pollutant.strip().lower()
+            )
+        db_rows = (
+            query.order_by(
+                EmissionFactor.transport_mode.asc(),
+                EmissionFactor.pollutant.asc(),
+            )
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+        if db_rows:
+            return db_rows
+    except Exception:
+        # Clean fallback when DB is uninitialized in isolated unit checks
+        pass
+
+    fallback = _registry_fallback_factors(mode=mode, pollutant=pollutant)
+    return fallback[offset : offset + limit]

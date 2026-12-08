@@ -105,7 +105,7 @@
       "description": "Additional contextual metadata (voyage type, port/at-sea, etc.)."
     },
     "notes": {
-      "type": "string",
+      "type": ["string", "null"],
       "description": "Calculation notes."
     }
   }

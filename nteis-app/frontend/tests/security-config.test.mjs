@@ -29,21 +29,42 @@ test("vercel.json enforces security headers and MapLibre-compatible CSP", () => 
   assert.match(csp, /basemaps\.cartocdn\.com/)
 })
 
-test("next.config.js disables X-Powered-By and proxies /api/v1/*", async () => {
+test("next.config.js disables X-Powered-By and proxies /api/v1/* safely", async () => {
   const nextConfig = require(path.join(frontendRoot, "next.config.js"))
   assert.equal(nextConfig.poweredByHeader, false)
   assert.equal(nextConfig.output, "standalone")
-  const rewrites = await nextConfig.rewrites()
-  assert.ok(
-    rewrites.some(
-      (r) => r.source === "/api/v1/:path*" && r.destination.endsWith("/api/v1/:path*"),
-    ),
-  )
+  const prevVercel = process.env.VERCEL
+  const prevBackend = process.env.BACKEND_INTERNAL_URL
+  delete process.env.VERCEL
+  delete process.env.BACKEND_INTERNAL_URL
+  try {
+    const localRewrites = await nextConfig.rewrites()
+    assert.ok(
+      localRewrites.some(
+        (r) => r.source === "/api/v1/:path*" && r.destination.endsWith("/api/v1/:path*"),
+      ),
+    )
+
+    process.env.VERCEL = "1"
+    const vercelFallbackRewrites = await nextConfig.rewrites()
+    assert.deepEqual(vercelFallbackRewrites, [])
+  } finally {
+    if (prevVercel === undefined) delete process.env.VERCEL
+    else process.env.VERCEL = prevVercel
+    if (prevBackend === undefined) delete process.env.BACKEND_INTERNAL_URL
+    else process.env.BACKEND_INTERNAL_URL = prevBackend
+  }
 })
 
 test("frontend sources never leak server-only secret names or use imperative window.location nav", () => {
   const srcDir = path.join(frontendRoot, "src")
-  const forbidden = ["SUPABASE_SECRET_KEY", "SUPABASE_SERVICE_ROLE", "MONGODB_URI"]
+  const forbidden = [
+    "SUPABASE_SECRET_KEY",
+    "SUPABASE_SERVICE_ROLE",
+    "MONGODB_URI",
+    "admin_dev_change_me",
+    "analyst_dev_change_me",
+  ]
 
   function walk(dir) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {

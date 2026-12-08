@@ -49,7 +49,7 @@ export function ExperienceProvider({
   const [theme, setThemeState] = useState<SpatialTheme>("light")
   const [motionMode, setMotionModeState] = useState<MotionMode>("full")
   const [particleQuality, setParticleQualityState] =
-    useState<ParticleQuality>("auto")
+    useState<ParticleQuality>("off")
   const [processingCount, setProcessingCount] = useState(0)
   const [notifications, setNotifications] = useState<SpatialNotification[]>([])
 

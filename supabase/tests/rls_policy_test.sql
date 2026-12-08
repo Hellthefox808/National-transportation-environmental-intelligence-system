@@ -25,7 +25,12 @@ BEGIN
             'emission_factors',
             'emission_records',
             'spatial_corridor_anchors',
-            'audit_logs'
+            'audit_logs',
+            'pipeline_runs',
+            'alert_rules',
+            'alert_events',
+            'user_profiles',
+            'local_auth_users'
         ])
     LOOP
         SELECT c.relrowsecurity, c.relforcerowsecurity

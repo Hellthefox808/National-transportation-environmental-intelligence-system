@@ -137,6 +137,12 @@ variable "create_read_replica" {
   default     = false
 }
 
+variable "enable_redis_cache" {
+  description = "Provision ElastiCache Redis cluster (disabled by default for prototype workloads)."
+  type        = bool
+  default     = false
+}
+
 variable "redis_node_type" {
   description = "ElastiCache Redis node type."
   type        = string

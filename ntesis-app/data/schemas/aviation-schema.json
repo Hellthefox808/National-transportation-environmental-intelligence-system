@@ -101,7 +101,7 @@
       "description": "Additional contextual metadata (CORSIA eligibility, etc.)."
     },
     "notes": {
-      "type": "string",
+      "type": ["string", "null"],
       "description": "Calculation notes."
     }
   }

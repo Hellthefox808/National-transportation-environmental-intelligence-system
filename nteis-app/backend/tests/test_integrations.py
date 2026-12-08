@@ -215,3 +215,34 @@ def test_supabase_migration_enforces_postgis_and_strict_rls():
         "Preview Environment Cleanup",
     ):
         assert playbook in runbook
+
+    gov_migration = (
+        REPO_ROOT
+        / "supabase"
+        / "migrations"
+        / "20261208000002_nteis_governance_indicators_alerts.sql"
+    )
+    assert gov_migration.exists()
+    gov_sql = gov_migration.read_text(encoding="utf-8")
+    for tbl in ("pipeline_runs", "alert_rules", "alert_events"):
+        assert f"ALTER TABLE public.{tbl} ENABLE ROW LEVEL SECURITY;" in gov_sql
+        assert f"ALTER TABLE public.{tbl} FORCE ROW LEVEL SECURITY;" in gov_sql
+
+    seed_sql = (REPO_ROOT / "supabase" / "seed.sql").read_text(encoding="utf-8")
+    assert "g/pkm" not in seed_sql
+    assert "g/tkm" not in seed_sql
+    assert "'g/km'" in seed_sql
+
+    auth_migration = (
+        REPO_ROOT
+        / "supabase"
+        / "migrations"
+        / "20261208000003_nteis_user_profiles_auth_sync.sql"
+    )
+    assert auth_migration.exists()
+    auth_sql = auth_migration.read_text(encoding="utf-8")
+    for tbl in ("user_profiles", "local_auth_users"):
+        assert f"ALTER TABLE public.{tbl} ENABLE ROW LEVEL SECURITY;" in auth_sql
+        assert f"ALTER TABLE public.{tbl} FORCE ROW LEVEL SECURITY;" in auth_sql
+    assert "REVOKE ALL ON FUNCTION public.handle_new_auth_user()" in auth_sql
+

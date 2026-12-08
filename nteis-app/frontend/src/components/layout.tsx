@@ -11,14 +11,25 @@ import { cn } from "@/lib/utils"
 interface NavItem {
   name: string
   href: string
-  icon: "dashboard" | "india-map" | "calculator" | "stata" | "settings"
+  icon:
+    | "dashboard"
+    | "domains"
+    | "india-map"
+    | "calculator"
+    | "stata"
+    | "reports"
+    | "audit"
+    | "settings"
 }
 
 const NAV_ITEMS: NavItem[] = [
   { name: "Dashboard", href: "/dashboard", icon: "dashboard" },
+  { name: "Domains & Indicators", href: "/domains", icon: "domains" },
   { name: "India 3D Map", href: "/india-map", icon: "india-map" },
   { name: "Emission Calculator", href: "/calculator", icon: "calculator" },
   { name: "Stata Data", href: "/stata", icon: "stata" },
+  { name: "Reports & Alerts", href: "/reports", icon: "reports" },
+  { name: "Governance & Audit", href: "/audit", icon: "audit" },
   { name: "Settings", href: "/settings", icon: "settings" },
 ]
 
@@ -64,6 +75,30 @@ function NavIcon({ name }: { name: NavItem["icon"] }) {
           <ellipse cx="12" cy="5" rx="9" ry="3" />
           <path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5" />
           <path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3" />
+        </svg>
+      )
+    case "domains":
+      return (
+        <svg aria-hidden="true" className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 7h18" />
+          <path d="M3 12h18" />
+          <path d="M3 17h18" />
+        </svg>
+      )
+    case "reports":
+      return (
+        <svg aria-hidden="true" className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" />
+          <line x1="8" y1="13" x2="16" y2="13" />
+          <line x1="8" y1="17" x2="14" y2="17" />
+        </svg>
+      )
+    case "audit":
+      return (
+        <svg aria-hidden="true" className={cls} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="m9 12 2 2 4-4" />
         </svg>
       )
     case "settings":

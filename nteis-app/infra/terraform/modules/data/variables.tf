@@ -8,5 +8,9 @@ variable "db_allocated_storage" { type = number }
 variable "db_max_allocated_storage" { type = number }
 variable "db_multi_az" { type = bool }
 variable "create_read_replica" { type = bool }
+variable "enable_redis_cache" {
+  type    = bool
+  default = false
+}
 variable "redis_node_type" { type = string }
 variable "redis_num_cache_clusters" { type = number }
