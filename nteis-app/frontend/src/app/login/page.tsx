@@ -50,7 +50,7 @@ export default function LoginPage() {
   const stageRef = useRef<HTMLDivElement | null>(null)
   const prismRef = useRef<HTMLDivElement | null>(null)
 
-  const { login: setAuth } = useAuth()
+  const { login: setAuth, isAuthenticated, isHydrated } = useAuth()
   const { theme, toggleTheme, motionMode, beginProcessing, endProcessing, notify } =
     useExperience()
   const router = useRouter()
@@ -61,11 +61,16 @@ export default function LoginPage() {
     if (
       rawHash.includes("access_token=") ||
       rawHash.includes("error_description=") ||
-      rawSearch.includes("token_hash=")
+      rawSearch.includes("token_hash=") ||
+      rawSearch.includes("code=")
     ) {
       router.replace(`/auth/callback${rawSearch}${rawHash}`)
+      return
     }
-  }, [router])
+    if (isHydrated && isAuthenticated) {
+      router.replace("/dashboard")
+    }
+  }, [isAuthenticated, isHydrated, router])
 
   useEffect(() => {
     Promise.allSettled([getAuthProviders(), healthCheck()]).then(([provRes, healthRes]) => {
@@ -87,10 +92,9 @@ export default function LoginPage() {
     if (!stageRef.current || motionMode === "reduced") return
     const scope: Scope = createScope({ root: stageRef }).add(() => {
       animate(".login-reveal", {
-        y: [16, 0],
-        opacity: [0, 1],
-        scale: [0.985, 1],
-        duration: 560,
+        y: [10, 0],
+        scale: [0.992, 1],
+        duration: 480,
         ease: "outExpo",
       })
 

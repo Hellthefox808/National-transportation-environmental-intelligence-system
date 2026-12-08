@@ -27,17 +27,28 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
 
-function isTokenExpired(token: string): boolean {
+function decodeJwtPayload(token: string): Record<string, unknown> | null {
   try {
     const parts = token.split(".")
-    if (parts.length !== 3) return true
-    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/")
-    const json = JSON.parse(atob(base64)) as { exp?: number }
-    if (typeof json.exp !== "number") return true
-    return Date.now() >= json.exp * 1000
+    if (parts.length !== 3) return null
+    const raw = parts[1].replace(/-/g, "+").replace(/_/g, "/")
+    const padded = raw + "=".repeat((4 - (raw.length % 4)) % 4)
+    const bin = atob(padded)
+    const bytes = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i)
+    }
+    const text = new TextDecoder("utf-8").decode(bytes)
+    return JSON.parse(text) as Record<string, unknown>
   } catch {
-    return true
+    return null
   }
+}
+
+function isTokenExpired(token: string): boolean {
+  const payload = decodeJwtPayload(token)
+  if (!payload || typeof payload.exp !== "number") return true
+  return Date.now() >= payload.exp * 1000
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {

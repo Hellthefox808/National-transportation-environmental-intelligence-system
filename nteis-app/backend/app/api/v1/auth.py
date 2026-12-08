@@ -224,11 +224,17 @@ def _authenticate_with_supabase(
     is_json = resp.headers.get("content-type", "").startswith("application/json")
     body = resp.json() if is_json else {}
     if resp.status_code != 200:
+        err_code = str(body.get("error_code") or "")
         msg = str(body.get("error_description") or body.get("msg") or "Invalid credentials")
-        if "confirm" in msg.lower():
+        if err_code == "email_not_confirmed" or "confirm" in msg.lower():
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Please confirm your email address before signing in.",
+            )
+        if resp.status_code == 429 or "rate_limit" in err_code:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many sign-in attempts. Please wait a moment and try again.",
             )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -459,12 +465,21 @@ def signup(
                 else {}
             )
             if resp.status_code not in {200, 201}:
+                err_code = str(body.get("error_code") or "")
                 detail = str(
                     body.get("msg")
                     or body.get("error_description")
                     or body.get("message")
                     or "Supabase signup rejected."
                 )
+                if resp.status_code == 429 or "rate_limit" in err_code:
+                    raise HTTPException(
+                        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                        detail=(
+                            "Email rate limit reached on Supabase Auth (~2 emails/hour free tier). "
+                            "Wait a few minutes or disable Confirm email in Supabase Auth."
+                        ),
+                    )
                 code = (
                     status.HTTP_409_CONFLICT
                     if "already" in detail.lower()

@@ -48,14 +48,23 @@ export default function AuthCallbackPage() {
         hashParams.get("error") ||
         searchParams.get("error")
 
-      if (errorDesc) {
+        if (errorDesc) {
         if (!active) return
+        const decoded = errorDesc.replace(/\+/g, " ")
+        const expired =
+          decoded.toLowerCase().includes("expired") ||
+          decoded.toLowerCase().includes("invalid")
         setStatus("error")
-        setMessage(errorDesc.replace(/\+/g, " "))
+        setMessage(
+          expired
+            ? "This link expired, was replaced by a newer email, or was pre-scanned by your inbox. Try signing in directly or request a fresh confirmation email."
+            : decoded,
+        )
         return
       }
 
       const tokenHash = searchParams.get("token_hash")
+      const pkceCode = searchParams.get("code")
       const queryType = (searchParams.get("type") || hashParams.get("type") || "signup").toLowerCase()
       const hashToken = hashParams.get("access_token")
 
@@ -106,6 +115,14 @@ export default function AuthCallbackPage() {
             message: `Signed in as ${me.username}.`,
           })
           router.replace("/dashboard")
+          return
+        }
+
+        if (pkceCode) {
+          setStatus("error")
+          setMessage(
+            "Verification link completed with PKCE code; click Back to sign in with your email and password.",
+          )
           return
         }
 

@@ -300,12 +300,24 @@ async function handleRequest(
     )
     const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
     if (!resp.ok) {
+      const errCode = String(supaJson.error_code || "")
       const msg = String(
         supaJson.msg ||
           supaJson.error_description ||
           supaJson.message ||
           "Supabase signup rejected.",
       )
+      if (resp.status === 429 || errCode.includes("rate_limit") || msg.toLowerCase().includes("rate limit")) {
+        return jsonResp(
+          {
+            detail:
+              "Email rate limit reached on Supabase Auth free tier (~2 emails/hour). Wait a few minutes, or disable 'Confirm email' / configure Custom SMTP in Supabase Auth Settings.",
+          },
+          429,
+          cid,
+          fullPath,
+        )
+      }
       return jsonResp(
         { detail: msg },
         msg.toLowerCase().includes("already") ? 409 : 400,
@@ -317,6 +329,8 @@ async function handleRequest(
     const accessToken =
       typeof supaJson.access_token === "string" ? supaJson.access_token : null
     const supaUser = (supaJson.user as Record<string, unknown>) || supaJson
+    const emptyIdentities =
+      Array.isArray(supaUser.identities) && supaUser.identities.length === 0
     return jsonResp(
       {
         access_token: accessToken,
@@ -332,7 +346,9 @@ async function handleRequest(
         },
         message: accessToken
           ? "Account created in Supabase Auth."
-          : "Account created in Supabase Auth. Check your email to confirm before signing in.",
+          : emptyIdentities
+            ? "If this email is registered and unconfirmed, use your latest confirmation email (older links expire when re-sent) — or sign in / reset password."
+            : "Account created in Supabase Auth. Open your latest confirmation email before signing in.",
       },
       201,
       cid,
@@ -369,10 +385,22 @@ async function handleRequest(
     )
     if (!resp.ok) {
       const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
+      const errCode = String(supaJson.error_code || "")
       const msg = String(
         supaJson.msg || supaJson.error_description || supaJson.message || "Unable to resend link.",
       )
-      return jsonResp({ detail: msg }, resp.status === 429 ? 429 : 400, cid, fullPath)
+      if (resp.status === 429 || errCode.includes("rate_limit") || msg.toLowerCase().includes("rate limit")) {
+        return jsonResp(
+          {
+            detail:
+              "Email rate limit reached (~2 emails/hour on Supabase free tier). Wait a few minutes or disable 'Confirm email' in Supabase Auth Providers.",
+          },
+          429,
+          cid,
+          fullPath,
+        )
+      }
+      return jsonResp({ detail: msg }, 400, cid, fullPath)
     }
     return jsonResp(
       {
@@ -520,11 +548,20 @@ async function handleRequest(
     })
     const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
     if (!resp.ok) {
+      const errCode = String(supaJson.error_code || "")
       const msg = String(supaJson.error_description || supaJson.msg || "Invalid credentials")
-      if (msg.toLowerCase().includes("confirm")) {
+      if (errCode === "email_not_confirmed" || msg.toLowerCase().includes("confirm")) {
         return jsonResp(
           { detail: "Please confirm your email address before signing in." },
           403,
+          cid,
+          fullPath,
+        )
+      }
+      if (resp.status === 429 || errCode.includes("rate_limit")) {
+        return jsonResp(
+          { detail: "Too many sign-in attempts. Please wait a moment and try again." },
+          429,
           cid,
           fullPath,
         )
