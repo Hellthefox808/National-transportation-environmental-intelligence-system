@@ -43,6 +43,7 @@ _metrics: Dict[str, Any] = {
     "started_at": time.time(),
 }
 
+
 @asynccontextmanager
 async def lifespan(app_instance: FastAPI):
     initialize_local_database()

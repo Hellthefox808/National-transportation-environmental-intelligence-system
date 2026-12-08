@@ -245,4 +245,3 @@ def test_supabase_migration_enforces_postgis_and_strict_rls():
         assert f"ALTER TABLE public.{tbl} ENABLE ROW LEVEL SECURITY;" in auth_sql
         assert f"ALTER TABLE public.{tbl} FORCE ROW LEVEL SECURITY;" in auth_sql
     assert "REVOKE ALL ON FUNCTION public.handle_new_auth_user()" in auth_sql
-

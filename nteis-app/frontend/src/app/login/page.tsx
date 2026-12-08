@@ -30,7 +30,9 @@ type AuthChannel = "supabase" | "local"
 
 export default function LoginPage() {
   const [tab, setTab] = useState<AuthTab>("signin")
-  const [channel, setChannel] = useState<AuthChannel>("local")
+  const [channel, setChannel] = useState<AuthChannel>(
+    process.env.NEXT_PUBLIC_SUPABASE_URL ? "supabase" : "local",
+  )
   const [providers, setProviders] = useState<AuthProvidersStatus | null>(null)
   const [prototypeAuthEnabled, setPrototypeAuthEnabled] = useState<boolean | null>(null)
 

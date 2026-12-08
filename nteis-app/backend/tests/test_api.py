@@ -905,5 +905,3 @@ def test_local_signup_login_and_supabase_es256_jwks_flow(monkeypatch):
     finally:
         auth_mod._auth_attempts.clear()
         app.dependency_overrides.pop(get_db, None)
-
-

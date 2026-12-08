@@ -155,10 +155,10 @@ def _upsert_user_profile(
                 )
             )
         else:
-            existing.email = email
+            setattr(existing, "email", email)
             if full_name:
-                existing.full_name = full_name
-            existing.role = safe_role
+                setattr(existing, "full_name", full_name)
+            setattr(existing, "role", safe_role)
         db.commit()
     except Exception as exc:
         db.rollback()
@@ -433,9 +433,14 @@ def signup(
                 )
                 raise HTTPException(status_code=code, detail=detail)
 
-            supa_user = body.get("user") if isinstance(body.get("user"), dict) else body
+            raw_user = body.get("user")
+            supa_user = (
+                raw_user
+                if isinstance(raw_user, dict)
+                else (body if isinstance(body, dict) else {})
+            )
             supa_id = parse_uuid_or_none(supa_user.get("id"))
-            role = resolve_external_role(supa_user) if isinstance(supa_user, dict) else "viewer"
+            role = resolve_external_role(supa_user)
             access_token = body.get("access_token")
             if access_token:
                 verified = decode_external_token(access_token)
@@ -614,8 +619,8 @@ async def login(
         return {"access_token": access_token, "token_type": "bearer"}
 
     db_user = _find_local_db_user(db, ident)
-    if db_user is not None and db_user.is_active:
-        if not verify_password(form_data.password, db_user.hashed_password):
+    if db_user is not None and bool(db_user.is_active):
+        if not verify_password(form_data.password, str(db_user.hashed_password)):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Incorrect username or password",
@@ -624,8 +629,8 @@ async def login(
         access_token = create_access_token(
             subject=str(db_user.id),
             expires_delta=timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES),
-            role=db_user.role,
-            username=db_user.username,
+            role=str(db_user.role),
+            username=str(db_user.username),
         )
         return {"access_token": access_token, "token_type": "bearer"}
 
