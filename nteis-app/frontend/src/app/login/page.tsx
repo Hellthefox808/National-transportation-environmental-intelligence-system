@@ -221,8 +221,12 @@ export default function LoginPage() {
     }
   }
 
-  const supabaseEnabled = Boolean(providers?.supabase_configured)
-  const localEnabled = prototypeAuthEnabled !== false
+  const supabaseEnvConfigured = Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL)
+  const supabaseEnabled = providers
+    ? providers.supabase_configured
+    : supabaseEnvConfigured
+  const localEnabled =
+    prototypeAuthEnabled !== null ? prototypeAuthEnabled : !supabaseEnvConfigured
 
   return (
     <main className="min-h-screen flex flex-col items-center justify-center p-4 sm:p-6">
