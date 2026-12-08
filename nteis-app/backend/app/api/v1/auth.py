@@ -7,6 +7,7 @@ import re
 from threading import Lock
 import time
 from typing import Any, Dict, Optional
+from urllib.parse import quote, urlparse
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -32,10 +33,14 @@ from app.db.session import get_db
 from app.models.emission import AuditLog, LocalAuthUser, UserProfile
 from app.schemas.emission import (
     AuthProvidersResponse,
+    PasswordRecoverRequest,
+    PasswordUpdateRequest,
+    ResendConfirmationRequest,
     SignupRequest,
     SignupResponse,
     SupabaseLoginRequest,
     Token,
+    VerifyOtpRequest,
 )
 
 router = APIRouter()
@@ -342,6 +347,37 @@ def require_role(required_role: str):
     return role_checker
 
 
+def _resolve_safe_callback_url(request: Request, candidate: Optional[str]) -> Optional[str]:
+    """Validate redirect URL strictly to prevent open redirects outside allowed app origins."""
+    allowed_origins = set(settings.CORS_ORIGINS)
+    req_origin = f"{request.url.scheme}://{request.url.netloc}".rstrip("/")
+    allowed_origins.add(req_origin)
+    origin_hdr = (request.headers.get("origin") or "").strip().rstrip("/")
+    if origin_hdr:
+        parsed_hdr = urlparse(origin_hdr)
+        if parsed_hdr.scheme in {"http", "https"} and (
+            origin_hdr in allowed_origins
+            or (parsed_hdr.hostname or "").endswith(".vercel.app")
+            or parsed_hdr.hostname in {"localhost", "127.0.0.1"}
+        ):
+            allowed_origins.add(origin_hdr)
+
+    target = (candidate or "").strip()
+    if not target:
+        base = origin_hdr if origin_hdr in allowed_origins else req_origin
+        return f"{base}/auth/callback"
+
+    parsed = urlparse(target)
+    target_origin = f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+    if parsed.scheme in {"http", "https"} and (
+        target_origin in allowed_origins
+        or (parsed.hostname or "").endswith(".vercel.app")
+        or parsed.hostname in {"localhost", "127.0.0.1"}
+    ):
+        return target
+    return f"{req_origin}/auth/callback"
+
+
 @router.get("/auth/providers", response_model=AuthProvidersResponse, tags=["auth"])
 async def get_auth_providers():
     """Return safe, secret-free authentication provider status for login/signup UI."""
@@ -401,7 +437,10 @@ def signup(
                 detail="Supabase Auth is not configured on the backend.",
             )
         assert settings.SUPABASE_URL is not None
+        callback_url = _resolve_safe_callback_url(request, payload.redirect_to)
         signup_url = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/signup"
+        if callback_url:
+            signup_url = f"{signup_url}?redirect_to={quote(callback_url, safe='')}"
         meta: Dict[str, Any] = {}
         if payload.full_name:
             meta["full_name"] = payload.full_name.strip()
@@ -572,6 +611,265 @@ def signup(
         },
         "message": "Local database account created and authenticated (viewer role).",
     }
+
+
+@router.post("/auth/resend", tags=["auth"])
+async def resend_confirmation(payload: ResendConfirmationRequest, request: Request):
+    """Resend Supabase signup verification email without exposing account state."""
+    client_ip = request.client.host if request.client else "unknown"
+    _check_auth_rate_limit(client_ip)
+
+    email = payload.email.strip().lower()
+    if not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Valid email address is required.")
+    if not _supabase_ready():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Supabase Auth is not configured on the backend.",
+        )
+
+    assert settings.SUPABASE_URL is not None
+    callback_url = _resolve_safe_callback_url(request, payload.redirect_to)
+    resend_url = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/resend"
+    if callback_url:
+        resend_url = f"{resend_url}?redirect_to={quote(callback_url, safe='')}"
+
+    try:
+        resp = httpx.post(
+            resend_url,
+            headers=_supabase_auth_headers(),
+            json={"type": "signup", "email": email},
+            timeout=8.0,
+        )
+        if resp.status_code not in {200, 201, 204}:
+            body = (
+                resp.json()
+                if resp.headers.get("content-type", "").startswith("application/json")
+                else {}
+            )
+            detail = str(
+                body.get("msg")
+                or body.get("error_description")
+                or body.get("message")
+                or "Unable to resend confirmation email right now."
+            )
+            if "rate" in detail.lower() or resp.status_code == 429:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail
+                )
+            raise HTTPException(status_code=400, detail=detail)
+    except httpx.RequestError as exc:
+        logger.warning("Supabase resend error: %s", redact_sensitive_text(str(exc)))
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Supabase Auth is unreachable right now.",
+        )
+
+    return {
+        "sent": True,
+        "message": "If an unconfirmed account exists for this email, a fresh link was sent.",
+    }
+
+
+@router.post("/auth/recover", tags=["auth"])
+async def recover_password(payload: PasswordRecoverRequest, request: Request):
+    """Trigger a Supabase password recovery email."""
+    client_ip = request.client.host if request.client else "unknown"
+    _check_auth_rate_limit(client_ip)
+
+    email = payload.email.strip().lower()
+    if not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="Valid email address is required.")
+    if not _supabase_ready():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Supabase Auth is not configured on the backend.",
+        )
+
+    assert settings.SUPABASE_URL is not None
+    callback_url = _resolve_safe_callback_url(request, payload.redirect_to)
+    recover_url = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/recover"
+    if callback_url:
+        recover_url = f"{recover_url}?redirect_to={quote(callback_url, safe='')}"
+
+    try:
+        resp = httpx.post(
+            recover_url,
+            headers=_supabase_auth_headers(),
+            json={"email": email},
+            timeout=8.0,
+        )
+        if resp.status_code not in {200, 201, 204}:
+            body = (
+                resp.json()
+                if resp.headers.get("content-type", "").startswith("application/json")
+                else {}
+            )
+            detail = str(
+                body.get("msg")
+                or body.get("error_description")
+                or body.get("message")
+                or "Unable to send recovery email."
+            )
+            if "rate" in detail.lower() or resp.status_code == 429:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail
+                )
+    except httpx.RequestError as exc:
+        logger.warning("Supabase recover error: %s", redact_sensitive_text(str(exc)))
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Supabase Auth is unreachable right now.",
+        )
+
+    return {
+        "sent": True,
+        "message": "If an account matches this email, a password reset link has been dispatched.",
+    }
+
+
+@router.post("/auth/verify", tags=["auth"])
+async def verify_otp_token(
+    payload: VerifyOtpRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Verify Supabase confirmation or recovery token_hash and return verified JWT."""
+    client_ip = request.client.host if request.client else "unknown"
+    _check_auth_rate_limit(client_ip)
+
+    otp_type = payload.type.strip().lower()
+    if otp_type not in {"signup", "email", "recovery", "magiclink"}:
+        raise HTTPException(status_code=400, detail="Unsupported verification type.")
+    if not _supabase_ready():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Supabase Auth is not configured on the backend.",
+        )
+
+    assert settings.SUPABASE_URL is not None
+    verify_url = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/verify"
+    try:
+        resp = httpx.post(
+            verify_url,
+            headers=_supabase_auth_headers(),
+            json={"token_hash": payload.token_hash.strip(), "type": otp_type},
+            timeout=8.0,
+        )
+        body = (
+            resp.json()
+            if resp.headers.get("content-type", "").startswith("application/json")
+            else {}
+        )
+        if resp.status_code not in {200, 201}:
+            detail = str(
+                body.get("error_description")
+                or body.get("msg")
+                or body.get("message")
+                or "Verification link is invalid or expired."
+            )
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
+
+        access_token = body.get("access_token")
+        if not isinstance(access_token, str) or not access_token:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Supabase verify did not return an access token.",
+            )
+        verified = decode_external_token(access_token)
+        if verified is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Failed to verify Supabase token signature.",
+            )
+
+        raw_user = body.get("user")
+        supa_user = raw_user if isinstance(raw_user, dict) else {}
+        supa_id = parse_uuid_or_none(verified.get("sub"))
+        email_val = str(supa_user.get("email") or verified.get("username") or "").lower()
+        if supa_id is not None and email_val:
+            user_meta = supa_user.get("user_metadata")
+            full_name = (
+                user_meta.get("full_name") if isinstance(user_meta, dict) else None
+            )
+            _upsert_user_profile(
+                db,
+                user_id=supa_id,
+                email=email_val,
+                username=None,
+                full_name=str(full_name) if full_name else None,
+                role=verified["role"],
+                auth_provider="supabase",
+            )
+        return {
+            "access_token": access_token,
+            "token_type": "bearer",
+            "auth_provider": "supabase",
+            "type": otp_type,
+            "user": verified,
+        }
+    except httpx.RequestError as exc:
+        logger.warning("Supabase verify error: %s", redact_sensitive_text(str(exc)))
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Supabase Auth is unreachable right now.",
+        )
+
+
+@router.post("/auth/update-password", tags=["auth"])
+async def update_password(
+    payload: PasswordUpdateRequest,
+    request: Request,
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user),
+):
+    """Update password for an authenticated user (Supabase recovery or local DB user)."""
+    _validate_password_strength(payload.password)
+    provider = str(current_user.get("provider", ""))
+
+    if provider == "supabase_jwks":
+        if not _supabase_ready():
+            raise HTTPException(status_code=503, detail="Supabase Auth unavailable.")
+        assert settings.SUPABASE_URL is not None
+        headers = _supabase_auth_headers()
+        headers["Authorization"] = f"Bearer {token}"
+        try:
+            resp = httpx.put(
+                f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/user",
+                headers=headers,
+                json={"password": payload.password},
+                timeout=8.0,
+            )
+            if resp.status_code not in {200, 201}:
+                body = (
+                    resp.json()
+                    if resp.headers.get("content-type", "").startswith("application/json")
+                    else {}
+                )
+                detail = str(
+                    body.get("msg")
+                    or body.get("error_description")
+                    or "Unable to update password."
+                )
+                raise HTTPException(status_code=400, detail=detail)
+        except httpx.RequestError as exc:
+            logger.warning("Supabase password update error: %s", redact_sensitive_text(str(exc)))
+            raise HTTPException(status_code=503, detail="Supabase Auth is unreachable right now.")
+        return {"updated": True, "message": "Password updated successfully."}
+
+    uid = parse_uuid_or_none(current_user.get("sub"))
+    if uid is not None:
+        db_user = db.query(LocalAuthUser).filter(LocalAuthUser.id == uid).first()
+        if db_user is not None:
+            setattr(db_user, "hashed_password", get_password_hash(payload.password))
+            db.commit()
+            return {"updated": True, "message": "Local account password updated."}
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Built-in ephemeral prototype accounts cannot mutate passwords at runtime.",
+    )
 
 
 @router.post("/auth/supabase/login", tags=["auth"])

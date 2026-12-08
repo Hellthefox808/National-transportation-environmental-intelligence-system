@@ -233,7 +233,7 @@ export default function CalculatorPage() {
     <AppShell
       title="Emission Calculator"
       subtitle="Deterministic transportation emissions estimation across Road, Aviation, and Maritime"
-      boundaryText="PROTOTYPE v0.1 — Synthetic Data Only. Results are ESTIMATED, not MEASURED."
+      boundaryText="PROTOTYPE v0.2 — Synthetic Data Only. Results are ESTIMATED, not MEASURED."
     >
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-6 space-y-6">
@@ -428,6 +428,11 @@ export default function CalculatorPage() {
                   {canPersist ? "Save to Ledger" : "Save (Analyst+)"}
                 </Button>
               </div>
+              {!canPersist && (
+                <p className="text-xs text-spatial-muted">
+                  Signed in as {user?.role || "viewer"}: run live estimates and EV grid models anytime; database ledger persistence requires analyst or administrator role.
+                </p>
+              )}
             </form>
           </Card>
 
@@ -535,10 +540,42 @@ export default function CalculatorPage() {
                 )}
               </div>
 
-              <p className="text-xs text-spatial-muted mt-5 pt-4 border-t border-black/5 dark:border-white/10">
-                Result is ESTIMATED, not MEASURED. Not conclusive evidence of legal
-                violations.
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 mt-5 pt-4 border-t border-black/5 dark:border-white/10">
+                <p className="text-xs text-spatial-muted">
+                  Result is ESTIMATED, not MEASURED. Not conclusive evidence of legal
+                  violations.
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const blob = new Blob(
+                      [
+                        JSON.stringify(
+                          {
+                            ...result,
+                            reporting_period: reportingPeriod.trim() || "2026-12",
+                            source_dataset: "synthetic",
+                            disclaimer: "ESTIMATED synthetic output only.",
+                          },
+                          null,
+                          2,
+                        ),
+                      ],
+                      { type: "application/json;charset=utf-8;" },
+                    )
+                    const url = URL.createObjectURL(blob)
+                    const anchor = document.createElement("a")
+                    anchor.href = url
+                    anchor.download = `nteis_${result.transport_mode}_${result.pollutant}_estimate.json`
+                    anchor.click()
+                    URL.revokeObjectURL(url)
+                  }}
+                >
+                  Download JSON
+                </Button>
+              </div>
             </div>
           ) : (
             <div className="flex flex-col items-center justify-center py-14 text-center">

@@ -7,6 +7,7 @@ import {
   AlertRuleRow,
   evaluateAlerts,
   exportReportCsv,
+  exportReportJson,
   getReportSummary,
   listAlertEvents,
   listAlertRules,
@@ -87,6 +88,35 @@ export default function ReportsAndAlertsPage() {
     }
   }
 
+  const handleDownloadJson = async () => {
+    beginProcessing()
+    try {
+      const payload = await exportReportJson(modeFilter)
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: "application/json;charset=utf-8;",
+      })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement("a")
+      anchor.href = url
+      anchor.download = "nteis_synthetic_evidence_report.json"
+      anchor.click()
+      URL.revokeObjectURL(url)
+      notify({
+        tone: "success",
+        title: "JSON Report Exported",
+        message: "Downloaded structured synthetic evidence JSON.",
+      })
+    } catch {
+      notify({
+        tone: "error",
+        title: "Export Failed",
+        message: "Could not download JSON report from backend.",
+      })
+    } finally {
+      endProcessing()
+    }
+  }
+
   const handleEvaluate = async (e: React.FormEvent) => {
     e.preventDefault()
     const num = parseFloat(evalValue)
@@ -136,6 +166,9 @@ export default function ReportsAndAlertsPage() {
           </select>
           <Button variant="glass" size="sm" onClick={handleDownloadCsv}>
             Export CSV
+          </Button>
+          <Button variant="outline" size="sm" onClick={handleDownloadJson}>
+            Export JSON
           </Button>
         </div>
       }

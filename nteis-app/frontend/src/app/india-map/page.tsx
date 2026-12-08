@@ -20,7 +20,7 @@ export default function IndiaMapPage() {
     <AppShell
       title="India 3D Geospatial Twin"
       subtitle="36 States & UTs, multimodal corridors, and synthetic emission extrusions"
-      boundaryText="PROTOTYPE v0.1 — Synthetic Geospatial Estimates Only. Not an official Government of India survey."
+      boundaryText="PROTOTYPE v0.2 — Synthetic Geospatial Estimates Only. Not an official Government of India survey."
     >
       <India3DMap />
     </AppShell>

@@ -14,10 +14,40 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Dependency Review
+      - name: Check repository Dependency Graph availability
+        id: dg_check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/dependency-graph/sbom")
+          if [ "${code}" = "200" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::GitHub Dependency Graph returned HTTP ${code}. Enable it in Settings -> Code security and analysis; running package audit fallback."
+          fi
+
+      - name: Dependency Review (GitHub Graph)
+        if: steps.dg_check.outputs.enabled == 'true'
         uses: actions/dependency-review-action@v4
         with:
           fail-on-severity: high
           deny-licenses: GPL-3.0, AGPL-3.0
           comment-summary-in-pr: on-failure
           retry-on-snapshot-warnings: true
+
+      - name: Fallback PR Package Vulnerability Audit
+        if: steps.dg_check.outputs.enabled != 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: nteis-app/frontend/package-lock.json
+
+      - name: Run fallback npm audit
+        if: steps.dg_check.outputs.enabled != 'true'
+        working-directory: nteis-app/frontend
+        run: npm audit --audit-level=high

@@ -26,12 +26,20 @@ export default function StataPage() {
   const [preview, setPreview] = useState<StataPreviewResponse | null>(null)
   const [uploading, setUploading] = useState(false)
   const [loadingPreview, setLoadingPreview] = useState(false)
+  const [backendUnavailable, setBackendUnavailable] = useState(false)
   const [error, setError] = useState("")
 
   useEffect(() => {
     listStataFiles()
       .then((list) => setFiles(Array.isArray(list) ? list : []))
-      .catch(() => setError("Failed to load Stata files."))
+      .catch((err: unknown) => {
+        const status = (err as { response?: { status?: number } })?.response?.status
+        if (status === 501) {
+          setBackendUnavailable(true)
+        } else {
+          setError("Failed to load Stata files.")
+        }
+      })
   }, [])
 
   const handleLoadFile = async (filename: string) => {
@@ -99,8 +107,19 @@ export default function StataPage() {
     <AppShell
       title="Stata Data Management"
       subtitle="Upload, inspect, and preview Stata .dta datasets (synthetic prototype)"
-      boundaryText="PROTOTYPE v0.1 — Synthetic Data Only. No live government database access."
+      boundaryText="PROTOTYPE v0.2 — Synthetic Data Only. No live government database access."
     >
+      {backendUnavailable && (
+        <div
+          role="note"
+          className="mb-6 rounded-2xl material-frosted border-amber-500/30 bg-amber-500/10 px-5 py-4 text-sm text-amber-900 dark:text-amber-200 space-y-1"
+        >
+          <p className="font-semibold">Python FastAPI Backend Required for .dta Processing</p>
+          <p className="text-xs opacity-90">
+            Binary Stata ingestion runs in Python (pyreadstat/pandas). Attach BACKEND_INTERNAL_URL on Vercel or run locally with docker compose up.
+          </p>
+        </div>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-6">
         <Card material="frosted" hover className="lg:col-span-5">
           <h2 className="text-lg font-semibold text-spatial-ink mb-1">
@@ -130,7 +149,7 @@ export default function StataPage() {
                 <div className="h-full w-2/3 rounded-full bg-spatial-accent animate-pulse" />
               </div>
             )}
-            <Button type="submit" className="w-full" isLoading={uploading}>
+            <Button type="submit" className="w-full" disabled={backendUnavailable} isLoading={uploading}>
               Upload Stata File
             </Button>
           </form>

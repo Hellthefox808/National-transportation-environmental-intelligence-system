@@ -180,6 +180,26 @@ class SignupRequest(BaseModel):
     username: Optional[str] = Field(None, min_length=3, max_length=50)
     full_name: Optional[str] = Field(None, max_length=150)
     provider: str = Field("auto", description="auto | supabase | local")
+    redirect_to: Optional[str] = Field(None, max_length=500)
+
+
+class ResendConfirmationRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    redirect_to: Optional[str] = Field(None, max_length=500)
+
+
+class PasswordRecoverRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    redirect_to: Optional[str] = Field(None, max_length=500)
+
+
+class VerifyOtpRequest(BaseModel):
+    token_hash: str = Field(..., min_length=8, max_length=512)
+    type: str = Field("signup", description="signup | email | recovery | magiclink")
+
+
+class PasswordUpdateRequest(BaseModel):
+    password: str = Field(..., min_length=12, max_length=128)
 
 
 class SupabaseLoginRequest(BaseModel):

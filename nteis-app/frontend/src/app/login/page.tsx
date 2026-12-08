@@ -12,13 +12,15 @@ import {
   healthCheck,
   login,
   loginSupabase,
+  recoverPassword,
+  resendConfirmation,
   signupAccount,
 } from "@/lib/api"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 
-type AuthTab = "signin" | "signup"
+type AuthTab = "signin" | "signup" | "recover"
 type AuthChannel = "supabase" | "local"
 
 export default function LoginPage() {
@@ -40,6 +42,9 @@ export default function LoginPage() {
 
   const [error, setError] = useState("")
   const [infoNotice, setInfoNotice] = useState("")
+  const [pendingConfirmEmail, setPendingConfirmEmail] = useState("")
+  const [resending, setResending] = useState(false)
+  const [recoverEmail, setRecoverEmail] = useState("")
   const [isLoading, setIsLoading] = useState(false)
 
   const stageRef = useRef<HTMLDivElement | null>(null)
@@ -49,6 +54,18 @@ export default function LoginPage() {
   const { theme, toggleTheme, motionMode, beginProcessing, endProcessing, notify } =
     useExperience()
   const router = useRouter()
+
+  useEffect(() => {
+    const rawHash = window.location.hash || ""
+    const rawSearch = window.location.search || ""
+    if (
+      rawHash.includes("access_token=") ||
+      rawHash.includes("error_description=") ||
+      rawSearch.includes("token_hash=")
+    ) {
+      router.replace(`/auth/callback${rawSearch}${rawHash}`)
+    }
+  }, [router])
 
   useEffect(() => {
     Promise.allSettled([getAuthProviders(), healthCheck()]).then(([provRes, healthRes]) => {
@@ -179,6 +196,9 @@ export default function LoginPage() {
         "Check your email and password and try again.",
       )
       setError(detail)
+      if (detail.toLowerCase().includes("confirm") && channel === "supabase") {
+        setPendingConfirmEmail(identifier.trim())
+      }
       notify({
         tone: "error",
         title: "Sign in failed",
@@ -215,9 +235,12 @@ export default function LoginPage() {
         username: signupUsername.trim() || undefined,
         full_name: fullName.trim() || undefined,
         provider: channel,
+        redirect_to: `${window.location.origin}/auth/callback`,
       })
 
       if (res.requires_email_confirmation || !res.access_token) {
+        const cleanEmail = signupEmail.trim()
+        setPendingConfirmEmail(cleanEmail)
         setInfoNotice(res.message)
         notify({
           tone: "info",
@@ -226,7 +249,7 @@ export default function LoginPage() {
         })
         setTab("signin")
         setChannel("supabase")
-        setIdentifier(signupEmail.trim())
+        setIdentifier(cleanEmail)
         return
       }
 
@@ -256,6 +279,58 @@ export default function LoginPage() {
         title: "Sign up failed",
         message: detail,
       })
+    } finally {
+      endProcessing()
+      setIsLoading(false)
+    }
+  }
+
+  const handleResendConfirmation = async () => {
+    const emailTarget = (pendingConfirmEmail || identifier).trim()
+    if (!emailTarget) return
+    setResending(true)
+    setError("")
+    try {
+      const res = await resendConfirmation({
+        email: emailTarget,
+        redirect_to: `${window.location.origin}/auth/callback`,
+      })
+      setInfoNotice(res.message)
+      notify({
+        tone: "info",
+        title: "Confirmation link resent",
+        message: res.message,
+      })
+    } catch (err: unknown) {
+      const detail = extractDetail(err, "Unable to resend confirmation email.")
+      setError(detail)
+    } finally {
+      setResending(false)
+    }
+  }
+
+  const handleRecoverSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setError("")
+    setInfoNotice("")
+    setIsLoading(true)
+    beginProcessing()
+    try {
+      const res = await recoverPassword({
+        email: recoverEmail.trim(),
+        redirect_to: `${window.location.origin}/auth/callback`,
+      })
+      setInfoNotice(res.message)
+      setTab("signin")
+      setIdentifier(recoverEmail.trim())
+      notify({
+        tone: "info",
+        title: "Reset email sent",
+        message: res.message,
+      })
+    } catch (err: unknown) {
+      const detail = extractDetail(err, "Unable to send password reset email.")
+      setError(detail)
     } finally {
       endProcessing()
       setIsLoading(false)
@@ -382,53 +457,71 @@ export default function LoginPage() {
             <div className="p-6 sm:p-8">
               <CardHeader className="space-y-1 pb-5">
                 <CardTitle className="text-2xl font-semibold tracking-tight">
-                  {tab === "signin" ? "Sign in" : "Create account"}
+                  {tab === "signin"
+                    ? "Sign in"
+                    : tab === "signup"
+                      ? "Create account"
+                      : "Reset password"}
                 </CardTitle>
                 <CardDescription>
                   {tab === "signin"
                     ? "Enter your credentials to open the NTEIS workspace."
-                    : "Register to explore synthetic multi-modal analytics."}
+                    : tab === "signup"
+                      ? "Register to explore synthetic multi-modal analytics."
+                      : "We will email you a secure password recovery link."}
                 </CardDescription>
               </CardHeader>
 
               <CardContent className="space-y-5">
-                <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/[0.04] dark:bg-white/[0.06]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTab("signin")
-                      setError("")
-                    }}
-                    className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
-                      tab === "signin"
-                        ? "material-crystal text-spatial-ink shadow-sm"
-                        : "text-spatial-secondary hover:text-spatial-ink"
-                    }`}
-                  >
-                    Sign In
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTab("signup")
-                      setError("")
-                    }}
-                    className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
-                      tab === "signup"
-                        ? "material-crystal text-spatial-ink shadow-sm"
-                        : "text-spatial-secondary hover:text-spatial-ink"
-                    }`}
-                  >
-                    Create Account
-                  </button>
-                </div>
+                {tab !== "recover" && (
+                  <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-black/[0.04] dark:bg-white/[0.06]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab("signin")
+                        setError("")
+                      }}
+                      className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
+                        tab === "signin"
+                          ? "material-crystal text-spatial-ink shadow-sm"
+                          : "text-spatial-secondary hover:text-spatial-ink"
+                      }`}
+                    >
+                      Sign In
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab("signup")
+                        setError("")
+                      }}
+                      className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
+                        tab === "signup"
+                          ? "material-crystal text-spatial-ink shadow-sm"
+                          : "text-spatial-secondary hover:text-spatial-ink"
+                      }`}
+                    >
+                      Create Account
+                    </button>
+                  </div>
+                )}
 
                 {infoNotice && (
                   <div
                     role="status"
-                    className="rounded-xl border border-teal-500/30 bg-teal-500/10 px-4 py-3 text-xs text-teal-900 dark:text-teal-200"
+                    className="rounded-xl border border-teal-500/30 bg-teal-500/10 px-4 py-3 text-xs text-teal-900 dark:text-teal-200 space-y-2"
                   >
-                    {infoNotice}
+                    <p>{infoNotice}</p>
+                    {pendingConfirmEmail && channel === "supabase" && (
+                      <button
+                        type="button"
+                        disabled={resending}
+                        onClick={handleResendConfirmation}
+                        className="font-semibold underline underline-offset-4 hover:opacity-80 disabled:opacity-50"
+                      >
+                        {resending ? "Sending..." : "Resend confirmation email"}
+                      </button>
+                    )}
                   </div>
                 )}
 
@@ -440,6 +533,41 @@ export default function LoginPage() {
                     <p className="font-semibold">Authentication Unconfigured</p>
                     <p>Configure Supabase Auth keys or enable local development mode.</p>
                   </div>
+                ) : tab === "recover" ? (
+                  <form onSubmit={handleRecoverSubmit} className="space-y-4">
+                    <Input
+                      label="Account email"
+                      type="email"
+                      placeholder="name@example.com"
+                      autoComplete="email"
+                      value={recoverEmail}
+                      onChange={(e) => setRecoverEmail(e.target.value)}
+                      required
+                    />
+                    {error && (
+                      <div
+                        role="alert"
+                        className="rounded-xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-sm text-red-700 dark:text-red-300"
+                      >
+                        {error}
+                      </div>
+                    )}
+                    <Button type="submit" className="w-full" isLoading={isLoading}>
+                      Send reset link
+                    </Button>
+                    <div className="text-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTab("signin")
+                          setError("")
+                        }}
+                        className="text-xs text-spatial-muted hover:text-spatial-ink underline-offset-4 hover:underline"
+                      >
+                        Back to sign in
+                      </button>
+                    </div>
+                  </form>
                 ) : tab === "signin" ? (
                   <form onSubmit={handleSignIn} className="space-y-4">
                     <Input
@@ -455,21 +583,54 @@ export default function LoginPage() {
                       onChange={(e) => setIdentifier(e.target.value)}
                       required
                     />
-                    <Input
-                      label="Password"
-                      type="password"
-                      placeholder="Enter your password"
-                      autoComplete="current-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      required
-                    />
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label
+                          htmlFor="signin-password"
+                          className="block text-sm font-medium text-spatial-secondary"
+                        >
+                          Password
+                        </label>
+                        {supabaseEnabled && channel === "supabase" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRecoverEmail(identifier.includes("@") ? identifier : "")
+                              setTab("recover")
+                              setError("")
+                            }}
+                            className="text-xs text-spatial-muted hover:text-spatial-ink underline-offset-4 hover:underline"
+                          >
+                            Forgot password?
+                          </button>
+                        )}
+                      </div>
+                      <Input
+                        id="signin-password"
+                        type="password"
+                        placeholder="Enter your password"
+                        autoComplete="current-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        required
+                      />
+                    </div>
                     {error && (
                       <div
                         role="alert"
-                        className="rounded-xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-sm text-red-700 dark:text-red-300"
+                        className="rounded-xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-sm text-red-700 dark:text-red-300 space-y-2"
                       >
-                        {error}
+                        <p>{error}</p>
+                        {pendingConfirmEmail && channel === "supabase" && (
+                          <button
+                            type="button"
+                            disabled={resending}
+                            onClick={handleResendConfirmation}
+                            className="text-xs font-semibold underline underline-offset-4 hover:opacity-80 disabled:opacity-50"
+                          >
+                            {resending ? "Sending..." : "Resend confirmation email"}
+                          </button>
+                        )}
                       </div>
                     )}
                     <Button type="submit" className="w-full" isLoading={isLoading}>

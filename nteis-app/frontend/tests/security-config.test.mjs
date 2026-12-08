@@ -87,3 +87,17 @@ test("frontend sources never leak server-only secret names or use imperative win
 
   walk(srcDir)
 })
+
+test("auth callback page and serverless verification/recovery routes are wired safely", () => {
+  const callbackPage = path.join(frontendRoot, "src", "app", "auth", "callback", "page.tsx")
+  assert.equal(fs.existsSync(callbackPage), true, "Missing /auth/callback page")
+
+  const routeSource = fs.readFileSync(
+    path.join(frontendRoot, "src", "app", "api", "v1", "[...path]", "route.ts"),
+    "utf8",
+  )
+  for (const endpoint of ["/auth/resend", "/auth/recover", "/auth/verify", "/auth/update-password"]) {
+    assert.equal(routeSource.includes(endpoint), true, `Missing serverless endpoint ${endpoint}`)
+  }
+  assert.equal(routeSource.includes("resolveSafeCallbackUrl"), true)
+})

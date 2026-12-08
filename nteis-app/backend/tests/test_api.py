@@ -905,3 +905,159 @@ def test_local_signup_login_and_supabase_es256_jwks_flow(monkeypatch):
     finally:
         auth_mod._auth_attempts.clear()
         app.dependency_overrides.pop(get_db, None)
+
+
+def test_auth_resend_recover_verify_and_update_password_flows(monkeypatch):
+    import base64
+    from datetime import datetime, timezone
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    import app.core.security as sec
+    import app.api.v1.auth as auth_mod
+    from app.db.base import Base
+    from app.db.session import get_db
+
+    mem_engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=mem_engine)
+    Base.metadata.create_all(bind=mem_engine)
+
+    def _override_db():
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    priv_ec = ec.generate_private_key(ec.SECP256R1())
+    nums = priv_ec.public_key().public_numbers()
+
+    def _b64(n: int) -> str:
+        return base64.urlsafe_b64encode(n.to_bytes(32, "big")).rstrip(b"=").decode()
+
+    ec_jwk = {
+        "kty": "EC",
+        "crv": "P-256",
+        "alg": "ES256",
+        "kid": "supa-verify-1",
+        "x": _b64(nums.x),
+        "y": _b64(nums.y),
+    }
+
+    supa_uuid = "55555555-5555-4555-8555-555555555555"
+    supa_jwt = jwt.encode(
+        {
+            "sub": supa_uuid,
+            "email": "verified@example.edu",
+            "aud": "authenticated",
+            "exp": int(datetime.now(timezone.utc).timestamp()) + 300,
+            "app_metadata": {"role": "analyst"},
+        },
+        priv_ec,
+        algorithm="ES256",
+        headers={"kid": "supa-verify-1"},
+    )
+
+    class _MockResp:
+        def __init__(self, code, data):
+            self.status_code = code
+            self._data = data
+            self.headers = {"content-type": "application/json"}
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._data
+
+    captured_urls = []
+
+    def _mock_post(url, headers=None, json=None, timeout=8.0):
+        captured_urls.append(url)
+        if "/verify" in url:
+            return _MockResp(
+                200,
+                {
+                    "access_token": supa_jwt,
+                    "user": {"id": supa_uuid, "email": "verified@example.edu"},
+                },
+            )
+        return _MockResp(200, {})
+
+    app.dependency_overrides[get_db] = _override_db
+    auth_mod._auth_attempts.clear()
+    sec._jwks_cache.clear()
+    try:
+        monkeypatch.setattr(settings, "SUPABASE_URL", "https://supa.example.test")
+        monkeypatch.setattr(settings, "SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test_key")
+        monkeypatch.setattr(settings, "AUTH_JWKS_URL", "https://supa.example.test/jwks.json")
+        monkeypatch.setattr(
+            sec.httpx, "get", lambda url, timeout=3.0: _MockResp(200, {"keys": [ec_jwk]})
+        )
+        monkeypatch.setattr(auth_mod.httpx, "post", _mock_post)
+
+        # Open redirect protection rejects evil external domain
+        resend = client.post(
+            "/api/v1/auth/resend",
+            json={
+                "email": "verified@example.edu",
+                "redirect_to": "https://evil.example.com/steal",
+            },
+        )
+        assert resend.status_code == 200
+        assert resend.json()["sent"] is True
+        assert "evil.example.com" not in captured_urls[-1]
+
+        rec = client.post(
+            "/api/v1/auth/recover",
+            json={
+                "email": "verified@example.edu",
+                "redirect_to": "https://nteis-frontend.vercel.app/auth/callback",
+            },
+        )
+        assert rec.status_code == 200
+        assert "redirect_to=" in captured_urls[-1]
+
+        ver = client.post(
+            "/api/v1/auth/verify",
+            json={"token_hash": "hash-value-123456", "type": "signup"},
+        )
+        assert ver.status_code == 200
+        assert ver.json()["access_token"] == supa_jwt
+        assert ver.json()["user"]["role"] == "analyst"
+
+        # Update password for local DB user
+        p1 = "InitialStrong2026!"
+        p2 = "UpdatedStrong2026!"
+        signup = client.post(
+            "/api/v1/auth/signup",
+            json={
+                "email": "localpw@example.edu",
+                "password": p1,
+                "username": "localpw",
+                "provider": "local",
+            },
+        )
+        assert signup.status_code == 201
+        tok = signup.json()["access_token"]
+        upd = client.post(
+            "/api/v1/auth/update-password",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={"password": p2},
+        )
+        assert upd.status_code == 200
+        login_new = client.post(
+            "/api/v1/auth/token",
+            data={"username": "localpw", "password": p2},
+        )
+        assert login_new.status_code == 200
+    finally:
+        sec._jwks_cache.clear()
+        auth_mod._auth_attempts.clear()
+        app.dependency_overrides.pop(get_db, None)

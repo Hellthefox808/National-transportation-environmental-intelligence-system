@@ -29,6 +29,27 @@ export const dynamic = "force-dynamic"
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
 
+function resolveSafeCallbackUrl(req: NextRequest, candidate?: unknown): string {
+  const proto = (req.headers.get("x-forwarded-proto") || req.nextUrl.protocol.replace(":", "") || "https").trim()
+  const host = (req.headers.get("x-forwarded-host") || req.headers.get("host") || req.nextUrl.host).trim()
+  const reqOrigin = host ? `${proto}://${host}`.replace(/\/+$/, "") : req.nextUrl.origin
+  const raw = typeof candidate === "string" ? candidate.trim() : ""
+  if (!raw) return `${reqOrigin}/auth/callback`
+  try {
+    const parsed = new URL(raw)
+    const h = parsed.hostname.toLowerCase()
+    if (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      (parsed.origin === reqOrigin || h.endsWith(".vercel.app") || h === "localhost" || h === "127.0.0.1")
+    ) {
+      return parsed.toString()
+    }
+  } catch {
+    // Fallback to safe request origin callback
+  }
+  return `${reqOrigin}/auth/callback`
+}
+
 function withHeaders(
   res: NextResponse,
   correlationId: string,
@@ -260,19 +281,23 @@ async function handleRequest(
       )
     }
 
-    const resp = await fetch(`${supa.url}/auth/v1/signup`, {
-      method: "POST",
-      headers: {
-        apikey: supa.publishableKey,
-        "Content-Type": "application/json",
+    const callbackUrl = resolveSafeCallbackUrl(req, body.redirect_to)
+    const resp = await fetch(
+      `${supa.url}/auth/v1/signup?redirect_to=${encodeURIComponent(callbackUrl)}`,
+      {
+        method: "POST",
+        headers: {
+          apikey: supa.publishableKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          email,
+          password,
+          data: { full_name: fullName, username },
+        }),
+        cache: "no-store",
       },
-      body: JSON.stringify({
-        email,
-        password,
-        data: { full_name: fullName, username },
-      }),
-      cache: "no-store",
-    })
+    )
     const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
     if (!resp.ok) {
       const msg = String(
@@ -310,6 +335,158 @@ async function handleRequest(
           : "Account created in Supabase Auth. Check your email to confirm before signing in.",
       },
       201,
+      cid,
+      fullPath,
+    )
+  }
+
+  if (method === "POST" && subPath === "/auth/resend") {
+    if (!supa.configured) {
+      return jsonResp(
+        { detail: "Supabase Auth is not configured on this Vercel deployment." },
+        503,
+        cid,
+        fullPath,
+      )
+    }
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+    const email = String(body.email || "").trim().toLowerCase()
+    if (!EMAIL_RE.test(email)) {
+      return jsonResp({ detail: "Valid email address is required." }, 400, cid, fullPath)
+    }
+    const callbackUrl = resolveSafeCallbackUrl(req, body.redirect_to)
+    const resp = await fetch(
+      `${supa.url}/auth/v1/resend?redirect_to=${encodeURIComponent(callbackUrl)}`,
+      {
+        method: "POST",
+        headers: {
+          apikey: supa.publishableKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ type: "signup", email }),
+        cache: "no-store",
+      },
+    )
+    if (!resp.ok) {
+      const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
+      const msg = String(
+        supaJson.msg || supaJson.error_description || supaJson.message || "Unable to resend link.",
+      )
+      return jsonResp({ detail: msg }, resp.status === 429 ? 429 : 400, cid, fullPath)
+    }
+    return jsonResp(
+      {
+        sent: true,
+        message: "If an unconfirmed account exists for this email, a fresh confirmation link was sent.",
+      },
+      200,
+      cid,
+      fullPath,
+    )
+  }
+
+  if (method === "POST" && subPath === "/auth/recover") {
+    if (!supa.configured) {
+      return jsonResp(
+        { detail: "Supabase Auth is not configured on this Vercel deployment." },
+        503,
+        cid,
+        fullPath,
+      )
+    }
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+    const email = String(body.email || "").trim().toLowerCase()
+    if (!EMAIL_RE.test(email)) {
+      return jsonResp({ detail: "Valid email address is required." }, 400, cid, fullPath)
+    }
+    const callbackUrl = resolveSafeCallbackUrl(req, body.redirect_to)
+    const resp = await fetch(
+      `${supa.url}/auth/v1/recover?redirect_to=${encodeURIComponent(callbackUrl)}`,
+      {
+        method: "POST",
+        headers: {
+          apikey: supa.publishableKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ email }),
+        cache: "no-store",
+      },
+    )
+    if (resp.status === 429) {
+      return jsonResp(
+        { detail: "Too many reset requests. Wait a moment before trying again." },
+        429,
+        cid,
+        fullPath,
+      )
+    }
+    return jsonResp(
+      {
+        sent: true,
+        message: "If an account matches this email, a password reset link has been sent.",
+      },
+      200,
+      cid,
+      fullPath,
+    )
+  }
+
+  if (method === "POST" && subPath === "/auth/verify") {
+    if (!supa.configured) {
+      return jsonResp(
+        { detail: "Supabase Auth is not configured on this Vercel deployment." },
+        503,
+        cid,
+        fullPath,
+      )
+    }
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+    const tokenHash = String(body.token_hash || "").trim()
+    const otpType = String(body.type || "signup").trim().toLowerCase()
+    if (!tokenHash || tokenHash.length < 8) {
+      return jsonResp({ detail: "Valid verification token is required." }, 400, cid, fullPath)
+    }
+    if (!["signup", "email", "recovery", "magiclink"].includes(otpType)) {
+      return jsonResp({ detail: "Unsupported verification type." }, 400, cid, fullPath)
+    }
+    const resp = await fetch(`${supa.url}/auth/v1/verify`, {
+      method: "POST",
+      headers: {
+        apikey: supa.publishableKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ token_hash: tokenHash, type: otpType }),
+      cache: "no-store",
+    })
+    const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
+    if (!resp.ok) {
+      const msg = String(
+        supaJson.error_description ||
+          supaJson.msg ||
+          supaJson.message ||
+          "Verification link is invalid or expired.",
+      )
+      return jsonResp({ detail: msg }, 400, cid, fullPath)
+    }
+    const accessToken = String(supaJson.access_token || "")
+    const verified = accessToken ? await verifySupabaseJwt(accessToken) : null
+    if (!verified) {
+      return jsonResp(
+        { detail: "Failed to verify Supabase confirmation token." },
+        401,
+        cid,
+        fullPath,
+      )
+    }
+    return jsonResp(
+      {
+        access_token: accessToken,
+        token_type: "bearer",
+        auth_provider: "supabase",
+        type: otpType,
+        user: verified,
+      },
+      200,
       cid,
       fullPath,
     )
@@ -403,6 +580,53 @@ async function handleRequest(
       cid,
       fullPath,
     )
+  }
+
+  if (method === "POST" && subPath === "/auth/update-password") {
+    if (!supa.configured) {
+      return jsonResp(
+        { detail: "Supabase Auth is not configured on this Vercel deployment." },
+        503,
+        cid,
+        fullPath,
+      )
+    }
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
+    const nextPassword = String(body.password || "")
+    const strong =
+      nextPassword.length >= 12 &&
+      /[a-z]/.test(nextPassword) &&
+      /[A-Z]/.test(nextPassword) &&
+      /[0-9]/.test(nextPassword)
+    if (!strong) {
+      return jsonResp(
+        {
+          detail:
+            "Password must be at least 12 characters and include lowercase, uppercase, and numeric characters.",
+        },
+        400,
+        cid,
+        fullPath,
+      )
+    }
+    const resp = await fetch(`${supa.url}/auth/v1/user`, {
+      method: "PUT",
+      headers: {
+        apikey: supa.publishableKey,
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ password: nextPassword }),
+      cache: "no-store",
+    })
+    if (!resp.ok) {
+      const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
+      const msg = String(
+        supaJson.msg || supaJson.error_description || "Unable to update password.",
+      )
+      return jsonResp({ detail: msg }, 400, cid, fullPath)
+    }
+    return jsonResp({ updated: true, message: "Password updated successfully." }, 200, cid, fullPath)
   }
 
   // ---- Emissions ----
@@ -663,7 +887,27 @@ async function handleRequest(
     const pollutant = String(body.pollutant || "").trim()
     const observed = Number(body.observed_value)
     const unit = String(body.unit || "g").trim()
-    const matching = DEFAULT_ALERT_RULES.filter(
+    const dbResp = await querySupabaseRest(
+      `alert_rules?select=*&is_active=eq.true${mode ? `&transport_mode=eq.${encodeURIComponent(mode)}` : ""}`,
+      token,
+    )
+    const dbRules =
+      dbResp && dbResp.ok
+        ? ((await dbResp.json().catch(() => [])) as Array<Record<string, unknown>>)
+        : []
+    const activeRuleSource =
+      Array.isArray(dbRules) && dbRules.length > 0
+        ? dbRules.map((r) => ({
+            rule_code: String(r.rule_code || ""),
+            transport_mode: String(r.transport_mode || ""),
+            pollutant: String(r.pollutant || ""),
+            threshold_value: Number(r.threshold_value || 0),
+            unit: String(r.unit || "g"),
+            severity: String(r.severity || "info"),
+            is_active: Boolean(r.is_active ?? true),
+          }))
+        : DEFAULT_ALERT_RULES
+    const matching = activeRuleSource.filter(
       (r) =>
         r.is_active &&
         r.transport_mode.toLowerCase() === mode &&
@@ -815,7 +1059,7 @@ async function handleRequest(
           {
             source: "database",
             anchors,
-            boundary_notice: "PROTOTYPE v0.1 — Synthetic Geospatial Estimates Only.",
+            boundary_notice: "PROTOTYPE v0.2 — Synthetic Geospatial Estimates Only.",
           },
           200,
           cid,

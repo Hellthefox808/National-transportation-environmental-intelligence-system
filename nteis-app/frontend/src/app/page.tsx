@@ -10,6 +10,22 @@ export default function RootPage() {
 
   useEffect(() => {
     if (!isHydrated) return
+
+    // Preserve Supabase email verification / recovery parameters if redirected to `/`
+    const rawHash = window.location.hash || ""
+    const rawSearch = window.location.search || ""
+    const hasAuthRedirect =
+      rawHash.includes("access_token=") ||
+      rawHash.includes("error=") ||
+      rawHash.includes("error_description=") ||
+      rawSearch.includes("token_hash=") ||
+      rawSearch.includes("error_description=")
+
+    if (hasAuthRedirect) {
+      router.replace(`/auth/callback${rawSearch}${rawHash}`)
+      return
+    }
+
     if (isAuthenticated) {
       router.replace("/dashboard")
     } else {

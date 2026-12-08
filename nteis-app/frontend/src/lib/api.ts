@@ -39,7 +39,10 @@ api.interceptors.response.use(
     const isAuthRequest =
       requestUrl.includes("/auth/token") ||
       requestUrl.includes("/auth/supabase/login") ||
-      requestUrl.includes("/auth/signup")
+      requestUrl.includes("/auth/signup") ||
+      requestUrl.includes("/auth/resend") ||
+      requestUrl.includes("/auth/recover") ||
+      requestUrl.includes("/auth/verify")
     if (error.response?.status === 401 && !isAuthRequest) {
       if (typeof window !== "undefined") {
         localStorage.removeItem("nteis_token")
@@ -260,6 +263,20 @@ export interface SignupPayload {
   username?: string
   full_name?: string
   provider: "auto" | "supabase" | "local"
+  redirect_to?: string
+}
+
+export interface VerifyOtpResult {
+  access_token: string
+  token_type: string
+  auth_provider: string
+  type: string
+  user: {
+    id?: string
+    username: string
+    role: string
+    provider?: string
+  }
 }
 
 export interface SignupResult {
@@ -383,6 +400,13 @@ export async function exportReportCsv(mode?: string): Promise<string> {
   return response.data
 }
 
+export async function exportReportJson(mode?: string): Promise<Record<string, unknown>> {
+  const response = await api.get("/reports/export", {
+    params: { format: "json", ...(mode && mode !== "all" ? { mode } : {}) },
+  })
+  return response.data
+}
+
 export async function listAuditLogs(limit = 50): Promise<AuditLogRow[]> {
   const response = await api.get("/audit/logs", { params: { limit } })
   return response.data
@@ -418,6 +442,37 @@ export async function loginSupabase(payload: {
 
 export async function signupAccount(payload: SignupPayload): Promise<SignupResult> {
   const response = await api.post("/auth/signup", payload)
+  return response.data
+}
+
+export async function resendConfirmation(payload: {
+  email: string
+  redirect_to?: string
+}): Promise<{ sent: boolean; message: string }> {
+  const response = await api.post("/auth/resend", payload)
+  return response.data
+}
+
+export async function recoverPassword(payload: {
+  email: string
+  redirect_to?: string
+}): Promise<{ sent: boolean; message: string }> {
+  const response = await api.post("/auth/recover", payload)
+  return response.data
+}
+
+export async function verifyEmailOtp(payload: {
+  token_hash: string
+  type: string
+}): Promise<VerifyOtpResult> {
+  const response = await api.post("/auth/verify", payload)
+  return response.data
+}
+
+export async function updatePassword(
+  password: string,
+): Promise<{ updated: boolean; message: string }> {
+  const response = await api.post("/auth/update-password", { password })
   return response.data
 }
 
