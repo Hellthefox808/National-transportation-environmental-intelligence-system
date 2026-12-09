@@ -10,7 +10,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.v1.auth import get_current_user, require_role
-from app.core.security import redact_sensitive_text
+from app.core.security import parse_uuid_or_none, redact_sensitive_text
 from app.db.session import get_db
 from app.models.emission import AlertEvent, AlertRule, AuditLog
 from app.schemas.emission import AlertEvaluateRequest, AlertEventRead, AlertRuleRead
@@ -141,6 +141,7 @@ def evaluate_alerts(
                 )
                 db.add(
                     AuditLog(
+                        actor_user_id=parse_uuid_or_none(current_user.get("sub")),
                         actor_id=current_user.get("username"),
                         action="alert_event.triggered",
                         resource_type="alert_rule",

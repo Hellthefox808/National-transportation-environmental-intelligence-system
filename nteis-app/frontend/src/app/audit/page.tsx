@@ -8,41 +8,44 @@ import {
   healthCheck,
   HealthStatus,
   listAuditLogs,
+  listMyAuditLogs,
 } from "@/lib/api"
 import { Card } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { DataTable } from "@/components/ui/table"
 
 export default function AuditAndGovernancePage() {
-  const { user } = useAuth()
+  const { user, isAuthenticated, isHydrated } = useAuth()
   const [health, setHealth] = useState<HealthStatus | null>(null)
   const [logs, setLogs] = useState<AuditLogRow[]>([])
   const [loading, setLoading] = useState(true)
-  const [restrictedNotice, setRestrictedNotice] = useState("")
+  const [scopeNotice, setScopeNotice] = useState("")
 
   const canAudit =
     user?.role === "auditor" || user?.role === "administrator"
 
   useEffect(() => {
+    if (!isHydrated || !isAuthenticated) return
     let active = true
     async function load() {
       setLoading(true)
-      setRestrictedNotice("")
+      setScopeNotice("")
       try {
-        const h = await healthCheck()
+        const [h, auditRows] = await Promise.all([
+          healthCheck(),
+          canAudit ? listAuditLogs(50) : listMyAuditLogs(50),
+        ])
         if (!active) return
         setHealth(h)
-        if (canAudit) {
-          const auditRows = await listAuditLogs(50)
-          if (active) setLogs(Array.isArray(auditRows) ? auditRows : [])
-        } else {
-          setRestrictedNotice(
-            "Audit log inspection requires auditor or administrator role.",
+        setLogs(Array.isArray(auditRows) ? auditRows : [])
+        if (!canAudit) {
+          setScopeNotice(
+            "Showing your own session & activity audit events (global ledger inspection requires auditor or administrator role).",
           )
         }
       } catch {
         if (active) {
-          setRestrictedNotice("Unable to retrieve audit log stream.")
+          setScopeNotice("Unable to retrieve audit log stream.")
         }
       } finally {
         if (active) setLoading(false)
@@ -52,7 +55,7 @@ export default function AuditAndGovernancePage() {
     return () => {
       active = false
     }
-  }, [canAudit])
+  }, [canAudit, isAuthenticated, isHydrated])
 
   return (
     <AppShell
@@ -90,10 +93,10 @@ export default function AuditAndGovernancePage() {
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div>
             <h2 className="text-lg font-semibold text-spatial-ink">
-              Immutable Audit Log
+              {canAudit ? "System Governance Audit Log" : "My Session & Activity Audit Log"}
             </h2>
             <p className="text-xs text-spatial-secondary">
-              Tracks record creation and threshold evaluations without storing secrets or PII
+              Tracks authentication events, record creation, exports, and alerts without storing secrets
             </p>
           </div>
           <Badge variant={canAudit ? "success" : "secondary"}>
@@ -101,25 +104,28 @@ export default function AuditAndGovernancePage() {
           </Badge>
         </div>
 
-        {restrictedNotice ? (
-          <div className="p-6 rounded-xl border border-dashed border-black/10 dark:border-white/10 text-sm text-spatial-secondary text-center">
-            {restrictedNotice}
+        {scopeNotice && (
+          <div
+            role="note"
+            className="mb-4 rounded-xl border border-black/10 dark:border-white/10 bg-black/[0.02] dark:bg-white/[0.03] px-4 py-2.5 text-xs text-spatial-secondary"
+          >
+            {scopeNotice}
           </div>
-        ) : (
-          <DataTable
-            columns={[
-              { key: "created_at", header: "Timestamp" },
-              { key: "actor_id", header: "Actor" },
-              { key: "action", header: "Action" },
-              { key: "resource_type", header: "Resource" },
-              { key: "resource_id", header: "Resource ID" },
-            ]}
-            data={logs}
-            loading={loading}
-            pageSize={10}
-            emptyMessage="No audit events recorded yet."
-          />
         )}
+
+        <DataTable
+          columns={[
+            { key: "created_at", header: "Timestamp" },
+            { key: "actor_id", header: "Actor" },
+            { key: "action", header: "Action" },
+            { key: "resource_type", header: "Resource" },
+            { key: "resource_id", header: "Resource ID" },
+          ]}
+          data={logs}
+          loading={loading}
+          pageSize={10}
+          emptyMessage="No audit events recorded yet."
+        />
       </Card>
     </AppShell>
   )

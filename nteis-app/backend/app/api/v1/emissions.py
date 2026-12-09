@@ -225,6 +225,7 @@ def create_emission_record(
         db.add(record)
         db.flush()
         audit = AuditLog(
+            actor_user_id=owner_uuid,
             actor_id=current_user.get("username"),
             action="emission_record.create",
             resource_type="emission_record",

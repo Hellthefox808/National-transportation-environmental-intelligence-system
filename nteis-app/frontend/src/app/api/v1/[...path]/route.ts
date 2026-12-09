@@ -3,6 +3,9 @@ import { NextRequest, NextResponse } from "next/server"
 import {
   getSupabaseConfig,
   querySupabaseRest,
+  recordAuditEvent,
+  redactSensitiveText,
+  resolveUserProfile,
   VerifiedUser,
   verifySupabaseJwt,
 } from "@/lib/serverless/auth"
@@ -50,6 +53,63 @@ function resolveSafeCallbackUrl(req: NextRequest, candidate?: unknown): string {
   return `${reqOrigin}/auth/callback`
 }
 
+const REFRESH_COOKIE_NAME = "nteis_refresh"
+
+function isSecureRequest(req: NextRequest): boolean {
+  const proto = (req.headers.get("x-forwarded-proto") || req.nextUrl.protocol || "").toLowerCase()
+  return proto.includes("https")
+}
+
+function setRefreshCookie(res: NextResponse, req: NextRequest, refreshToken?: unknown): void {
+  if (typeof refreshToken !== "string" || !refreshToken.trim()) return
+  res.cookies.set(REFRESH_COOKIE_NAME, refreshToken.trim(), {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: isSecureRequest(req),
+    path: "/api/v1/auth",
+    maxAge: 60 * 60 * 24 * 7,
+  })
+}
+
+function clearRefreshCookie(res: NextResponse, req: NextRequest): void {
+  res.cookies.set(REFRESH_COOKIE_NAME, "", {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: isSecureRequest(req),
+    path: "/api/v1/auth",
+    maxAge: 0,
+  })
+}
+
+function emitRequestLog(
+  correlationId: string,
+  method: string,
+  pathname: string,
+  status: number,
+  startedAt: number,
+  actorSub?: string,
+  note?: string,
+): void {
+  const latencyMs = Math.round((performance.now() - startedAt) * 100) / 100
+  const payload = JSON.stringify({
+    event: status === 401 || status === 403 || status === 429 ? "security_boundary" : "http_request",
+    correlation_id: correlationId,
+    method,
+    path: pathname,
+    status_code: status,
+    latency_ms: latencyMs,
+    ...(actorSub ? { actor_sub: actorSub } : {}),
+    ...(note ? { note: redactSensitiveText(note).slice(0, 180) } : {}),
+  })
+  if (status >= 500) {
+    console.error(payload)
+  } else if (status === 401 || status === 403 || status === 429) {
+    console.warn(payload)
+  } else {
+    console.info(payload)
+  }
+}
+
 function withHeaders(
   res: NextResponse,
   correlationId: string,
@@ -89,7 +149,9 @@ async function requireAuth(
 ): Promise<{ user: VerifiedUser; token: string } | null> {
   const token = extractBearer(req)
   if (!token) return null
-  const user = await verifySupabaseJwt(token)
+  const verified = await verifySupabaseJwt(token)
+  if (!verified) return null
+  const user = await resolveUserProfile(verified, token)
   if (!user) return null
   return { user, token }
 }
@@ -153,12 +215,44 @@ async function handleRequest(
   req: NextRequest,
   context: { params: Promise<{ path: string[] }> },
 ): Promise<NextResponse> {
+  const startedAt = performance.now()
   const cid = req.headers.get("x-correlation-id") || randomUUID()
   const { path: segments } = await context.params
   const subPath = `/${(segments || []).join("/")}`
   const fullPath = `/api/v1${subPath}`
   const method = req.method.toUpperCase()
+  const state: { actorSub?: string; logged: boolean } = { logged: false }
+
+  try {
+    const res = await dispatchRoute(req, subPath, fullPath, method, cid, startedAt, state)
+    if (!state.logged && method !== "OPTIONS") {
+      emitRequestLog(cid, method, fullPath, res.status, startedAt, state.actorSub)
+    }
+    return res
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : "Unhandled serverless error"
+    emitRequestLog(cid, method, fullPath, 500, startedAt, state.actorSub, errMsg)
+    return jsonResp({ detail: "Internal server error." }, 500, cid, fullPath)
+  }
+}
+
+async function dispatchRoute(
+  req: NextRequest,
+  subPath: string,
+  fullPath: string,
+  method: string,
+  cid: string,
+  startedAt: number,
+  state: { actorSub?: string; logged: boolean },
+): Promise<NextResponse> {
   const supa = getSupabaseConfig()
+  const userAgent = req.headers.get("user-agent")
+
+  const reply = (res: NextResponse, note?: string): NextResponse => {
+    state.logged = true
+    emitRequestLog(cid, method, fullPath, res.status, startedAt, state.actorSub, note)
+    return res
+  }
 
   if (method === "OPTIONS") {
     return withHeaders(new NextResponse(null, { status: 204 }), cid, fullPath)
@@ -336,6 +430,7 @@ async function handleRequest(
         access_token: accessToken,
         token_type: "bearer",
         requires_email_confirmation: !accessToken,
+        already_registered: emptyIdentities,
         auth_provider: "supabase",
         user: {
           id: supaUser.id || null,
@@ -347,8 +442,8 @@ async function handleRequest(
         message: accessToken
           ? "Account created in Supabase Auth."
           : emptyIdentities
-            ? "If this email is registered and unconfirmed, use your latest confirmation email (older links expire when re-sent) — or sign in / reset password."
-            : "Account created in Supabase Auth. Open your latest confirmation email before signing in.",
+            ? "This email already has a pending or registered account — re-submitting Create Account does NOT overwrite your original password. Confirm using the newest email link (at the bottom of your inbox thread) and sign in with your original password, or use Forgot password?."
+            : "Account created in Supabase Auth. Open your newest confirmation email (older links expire) before signing in.",
       },
       201,
       cid,
@@ -441,41 +536,51 @@ async function handleRequest(
       },
     )
     if (resp.status === 429) {
-      return jsonResp(
-        { detail: "Too many reset requests. Wait a moment before trying again." },
-        429,
-        cid,
-        fullPath,
+      return reply(
+        jsonResp(
+          {
+            detail:
+              "Too many reset requests (~2 emails/hour on Supabase free tier). Wait before trying again.",
+          },
+          429,
+          cid,
+          fullPath,
+        ),
+        "supabase_recover_rate_limited",
       )
     }
-    return jsonResp(
-      {
-        sent: true,
-        message: "If an account matches this email, a password reset link has been sent.",
-      },
-      200,
-      cid,
-      fullPath,
+    return reply(
+      jsonResp(
+        {
+          sent: true,
+          message: "If an account matches this email, a password reset link has been sent.",
+        },
+        200,
+        cid,
+        fullPath,
+      ),
     )
   }
 
   if (method === "POST" && subPath === "/auth/verify") {
     if (!supa.configured) {
-      return jsonResp(
-        { detail: "Supabase Auth is not configured on this Vercel deployment." },
-        503,
-        cid,
-        fullPath,
+      return reply(
+        jsonResp(
+          { detail: "Supabase Auth is not configured on this Vercel deployment." },
+          503,
+          cid,
+          fullPath,
+        ),
       )
     }
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
     const tokenHash = String(body.token_hash || "").trim()
     const otpType = String(body.type || "signup").trim().toLowerCase()
     if (!tokenHash || tokenHash.length < 8) {
-      return jsonResp({ detail: "Valid verification token is required." }, 400, cid, fullPath)
+      return reply(jsonResp({ detail: "Valid verification token is required." }, 400, cid, fullPath))
     }
     if (!["signup", "email", "recovery", "magiclink"].includes(otpType)) {
-      return jsonResp({ detail: "Unsupported verification type." }, 400, cid, fullPath)
+      return reply(jsonResp({ detail: "Unsupported verification type." }, 400, cid, fullPath))
     }
     const resp = await fetch(`${supa.url}/auth/v1/verify`, {
       method: "POST",
@@ -494,22 +599,34 @@ async function handleRequest(
           supaJson.message ||
           "Verification link is invalid or expired.",
       )
-      return jsonResp({ detail: msg }, 400, cid, fullPath)
+      return reply(jsonResp({ detail: msg }, 400, cid, fullPath), `verify_failed:${String(supaJson.error_code || resp.status)}`)
     }
     const accessToken = String(supaJson.access_token || "")
-    const verified = accessToken ? await verifySupabaseJwt(accessToken) : null
+    const verifiedRaw = accessToken ? await verifySupabaseJwt(accessToken) : null
+    const verified = verifiedRaw ? await resolveUserProfile(verifiedRaw, accessToken) : null
     if (!verified) {
-      return jsonResp(
-        { detail: "Failed to verify Supabase confirmation token." },
-        401,
-        cid,
-        fullPath,
+      return reply(
+        jsonResp(
+          { detail: "Failed to verify Supabase confirmation token." },
+          401,
+          cid,
+          fullPath,
+        ),
       )
     }
-    return jsonResp(
+    state.actorSub = verified.sub
+    await recordAuditEvent(accessToken, verified, {
+      action: "auth.supabase_verify",
+      resourceType: "user_profile",
+      resourceId: verified.sub,
+      details: { type: otpType, role: verified.role },
+      userAgent,
+    })
+    const okRes = jsonResp(
       {
         access_token: accessToken,
         token_type: "bearer",
+        expires_in: supaJson.expires_in ?? null,
         auth_provider: "supabase",
         type: otpType,
         user: verified,
@@ -518,25 +635,32 @@ async function handleRequest(
       cid,
       fullPath,
     )
+    setRefreshCookie(okRes, req, supaJson.refresh_token)
+    return reply(okRes)
   }
 
   if (method === "POST" && subPath === "/auth/supabase/login") {
     if (!supa.configured) {
-      return jsonResp(
-        { detail: "Supabase Auth is not configured on this Vercel deployment." },
-        503,
-        cid,
-        fullPath,
+      return reply(
+        jsonResp(
+          { detail: "Supabase Auth is not configured on this Vercel deployment." },
+          503,
+          cid,
+          fullPath,
+        ),
       )
     }
     let body: Record<string, unknown> = {}
     try {
       body = (await req.json()) as Record<string, unknown>
     } catch {
-      return jsonResp({ detail: "Invalid JSON body." }, 400, cid, fullPath)
+      return reply(jsonResp({ detail: "Invalid JSON body." }, 400, cid, fullPath))
     }
     const email = String(body.email || "").trim().toLowerCase()
     const password = String(body.password || "")
+    if (!EMAIL_RE.test(email) || !password) {
+      return reply(jsonResp({ detail: "Valid email and password are required." }, 400, cid, fullPath))
+    }
     const resp = await fetch(`${supa.url}/auth/v1/token?grant_type=password`, {
       method: "POST",
       headers: {
@@ -551,38 +675,60 @@ async function handleRequest(
       const errCode = String(supaJson.error_code || "")
       const msg = String(supaJson.error_description || supaJson.msg || "Invalid credentials")
       if (errCode === "email_not_confirmed" || msg.toLowerCase().includes("confirm")) {
-        return jsonResp(
-          { detail: "Please confirm your email address before signing in." },
-          403,
-          cid,
-          fullPath,
+        return reply(
+          jsonResp(
+            { detail: "Please confirm your email address before signing in." },
+            403,
+            cid,
+            fullPath,
+          ),
+          "login_email_not_confirmed",
         )
       }
       if (resp.status === 429 || errCode.includes("rate_limit")) {
-        return jsonResp(
-          { detail: "Too many sign-in attempts. Please wait a moment and try again." },
-          429,
-          cid,
-          fullPath,
+        return reply(
+          jsonResp(
+            { detail: "Too many sign-in attempts. Please wait a moment and try again." },
+            429,
+            cid,
+            fullPath,
+          ),
+          "login_rate_limited",
         )
       }
-      return jsonResp({ detail: "Incorrect email or password." }, 401, cid, fullPath)
+      return reply(
+        jsonResp({ detail: "Incorrect email or password." }, 401, cid, fullPath),
+        `login_rejected:${errCode || resp.status}`,
+      )
     }
 
     const token = String(supaJson.access_token || "")
-    const verified = await verifySupabaseJwt(token)
+    const verifiedRaw = await verifySupabaseJwt(token)
+    const verified = verifiedRaw ? await resolveUserProfile(verifiedRaw, token) : null
     if (!verified) {
-      return jsonResp(
-        { detail: "Failed to verify Supabase token via JWKS." },
-        401,
-        cid,
-        fullPath,
+      return reply(
+        jsonResp(
+          { detail: "Failed to verify Supabase token via JWKS or account is inactive." },
+          401,
+          cid,
+          fullPath,
+        ),
+        "login_jwks_or_inactive",
       )
     }
-    return jsonResp(
+    state.actorSub = verified.sub
+    await recordAuditEvent(token, verified, {
+      action: "auth.supabase_login",
+      resourceType: "user_profile",
+      resourceId: verified.sub,
+      details: { role: verified.role, provider: verified.provider },
+      userAgent,
+    })
+    const okRes = jsonResp(
       {
         access_token: token,
         token_type: "bearer",
+        expires_in: supaJson.expires_in ?? null,
         auth_provider: "supabase",
         user: verified,
       },
@@ -590,19 +736,101 @@ async function handleRequest(
       cid,
       fullPath,
     )
+    setRefreshCookie(okRes, req, supaJson.refresh_token)
+    return reply(okRes)
+  }
+
+  if (method === "POST" && subPath === "/auth/refresh") {
+    const refreshToken = req.cookies.get(REFRESH_COOKIE_NAME)?.value
+    if (!supa.configured || !refreshToken) {
+      const unauth = jsonResp(
+        { detail: "Session expired. Please sign in again." },
+        401,
+        cid,
+        fullPath,
+      )
+      clearRefreshCookie(unauth, req)
+      return reply(unauth, "refresh_missing_cookie")
+    }
+    const resp = await fetch(`${supa.url}/auth/v1/token?grant_type=refresh_token`, {
+      method: "POST",
+      headers: {
+        apikey: supa.publishableKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ refresh_token: refreshToken }),
+      cache: "no-store",
+    })
+    const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
+    const token = typeof supaJson.access_token === "string" ? supaJson.access_token : ""
+    const verifiedRaw = resp.ok && token ? await verifySupabaseJwt(token) : null
+    const verified = verifiedRaw ? await resolveUserProfile(verifiedRaw, token) : null
+    if (!verified) {
+      const unauth = jsonResp(
+        { detail: "Session expired. Please sign in again." },
+        401,
+        cid,
+        fullPath,
+      )
+      clearRefreshCookie(unauth, req)
+      return reply(unauth, "refresh_rejected")
+    }
+    state.actorSub = verified.sub
+    await recordAuditEvent(token, verified, {
+      action: "auth.token_refreshed",
+      resourceType: "user_profile",
+      resourceId: verified.sub,
+      details: { role: verified.role },
+      userAgent,
+    })
+    const okRes = jsonResp(
+      {
+        access_token: token,
+        token_type: "bearer",
+        expires_in: supaJson.expires_in ?? null,
+        auth_provider: "supabase",
+        user: verified,
+      },
+      200,
+      cid,
+      fullPath,
+    )
+    setRefreshCookie(okRes, req, supaJson.refresh_token)
+    return reply(okRes)
+  }
+
+  if (method === "POST" && subPath === "/auth/logout") {
+    const authOpt = await requireAuth(req)
+    if (authOpt) {
+      state.actorSub = authOpt.user.sub
+      await recordAuditEvent(authOpt.token, authOpt.user, {
+        action: "auth.logout",
+        resourceType: "user_profile",
+        resourceId: authOpt.user.sub,
+        details: { provider: authOpt.user.provider },
+        userAgent,
+      })
+    }
+    const res = jsonResp({ logged_out: true }, 200, cid, fullPath)
+    clearRefreshCookie(res, req)
+    return reply(res)
   }
 
   // ---- Authenticated Routes Below ----
   const auth = await requireAuth(req)
   if (!auth) {
-    return jsonResp(
-      { detail: "Invalid authentication credentials or expired session." },
-      401,
-      cid,
-      fullPath,
+    return reply(
+      jsonResp(
+        { detail: "Invalid authentication credentials or expired session." },
+        401,
+        cid,
+        fullPath,
+      ),
+      "auth_bearer_rejected",
     )
   }
   const { user, token } = auth
+  state.actorSub = user.sub
 
   if (method === "GET" && subPath === "/auth/me") {
     return jsonResp(
@@ -661,9 +889,16 @@ async function handleRequest(
       const msg = String(
         supaJson.msg || supaJson.error_description || "Unable to update password.",
       )
-      return jsonResp({ detail: msg }, 400, cid, fullPath)
+      return reply(jsonResp({ detail: msg }, 400, cid, fullPath), "password_update_failed")
     }
-    return jsonResp({ updated: true, message: "Password updated successfully." }, 200, cid, fullPath)
+    await recordAuditEvent(token, user, {
+      action: "auth.password_updated",
+      resourceType: "user_profile",
+      resourceId: user.sub,
+      details: { provider: "supabase" },
+      userAgent,
+    })
+    return reply(jsonResp({ updated: true, message: "Password updated successfully." }, 200, cid, fullPath))
   }
 
   // ---- Emissions ----
@@ -845,13 +1080,26 @@ async function handleRequest(
         fullPath,
       )
     }
-    const inserted = (await ins.json()) as unknown[]
-    return jsonResp(
-      { record: inserted[0] || rowPayload, boundary_notice: EMISSION_BOUNDARY_NOTICE },
+    const inserted = (await ins.json()) as Array<Record<string, unknown>>
+    const saved = inserted[0] || rowPayload
+    await recordAuditEvent(token, user, {
+      action: "emission_record.create",
+      resourceType: "emission_record",
+      resourceId: saved.id ? String(saved.id) : null,
+      details: {
+        transport_mode: rowPayload.transport_mode,
+        pollutant: rowPayload.pollutant,
+        provenance_class: rowPayload.provenance_class,
+        source_dataset: rowPayload.source_dataset,
+      },
+      userAgent,
+    })
+    return reply(jsonResp(
+      { record: saved, boundary_notice: EMISSION_BOUNDARY_NOTICE },
       201,
       cid,
       fullPath,
-    )
+    ))
   }
 
   if (method === "GET" && subPath === "/emissions/records/summary") {
@@ -968,7 +1216,35 @@ async function handleRequest(
         created_at: new Date().toISOString(),
       }))
 
-    return jsonResp(
+    for (const ev of triggered) {
+      await querySupabaseRest("alert_events", token, {
+        method: "POST",
+        headers: { Prefer: "return=minimal" },
+        body: JSON.stringify({
+          id: ev.id,
+          rule_code: ev.rule_code,
+          transport_mode: ev.transport_mode,
+          pollutant: ev.pollutant,
+          observed_value: ev.observed_value,
+          threshold_value: ev.threshold_value,
+          unit: ev.unit,
+          severity: ev.severity,
+          provenance_class: ev.provenance_class,
+          synthetic: true,
+          message: ev.message,
+          triggered_by: user.username.slice(0, 100),
+        }),
+      })
+      await recordAuditEvent(token, user, {
+        action: "alert_event.triggered",
+        resourceType: "alert_rule",
+        resourceId: ev.rule_code,
+        details: { observed_value: observed, unit },
+        userAgent,
+      })
+    }
+
+    return reply(jsonResp(
       {
         evaluated_rules: matching.length,
         triggered_count: triggered.length,
@@ -978,7 +1254,7 @@ async function handleRequest(
       200,
       cid,
       fullPath,
-    )
+    ))
   }
 
   if (method === "GET" && subPath === "/alerts/events") {
@@ -1014,6 +1290,13 @@ async function handleRequest(
     const format = req.nextUrl.searchParams.get("format") || "csv"
     const mode = req.nextUrl.searchParams.get("mode")
     const rows = await fetchUserRecords(token, mode, null, null, 500, 0)
+    await recordAuditEvent(token, user, {
+      action: "report.exported",
+      resourceType: "report",
+      resourceId: format,
+      details: { format, mode: mode || "all", row_count: rows.length },
+      userAgent,
+    })
     if (format === "json") {
       return jsonResp(
         {
@@ -1060,9 +1343,45 @@ async function handleRequest(
 
   if (method === "GET" && subPath === "/audit/logs") {
     if (!hasRole(user, "auditor")) {
-      return jsonResp({ detail: "Insufficient permissions (auditor required)." }, 403, cid, fullPath)
+      return reply(
+        jsonResp({ detail: "Insufficient permissions (auditor required)." }, 403, cid, fullPath),
+        "audit_logs_forbidden",
+      )
     }
-    return jsonResp([], 200, cid, fullPath)
+    const limit = Math.min(200, Math.max(1, Number(req.nextUrl.searchParams.get("limit") || 50)))
+    const offset = Math.max(0, Number(req.nextUrl.searchParams.get("offset") || 0))
+    const actionFilter = req.nextUrl.searchParams.get("action")?.trim()
+    const params = new URLSearchParams({
+      select: "id,actor_user_id,actor_id,action,resource_type,resource_id,details,ip_address,created_at",
+      order: "created_at.desc",
+      limit: String(limit),
+      offset: String(offset),
+    })
+    if (actionFilter) params.set("action", `eq.${actionFilter}`)
+    const restResp = await querySupabaseRest(`audit_logs?${params.toString()}`, token)
+    if (!restResp || !restResp.ok) {
+      return reply(
+        jsonResp({ detail: "Database unavailable for audit log lookup." }, 503, cid, fullPath),
+        "audit_logs_db_unavailable",
+      )
+    }
+    const rows = (await restResp.json().catch(() => [])) as unknown[]
+    return reply(jsonResp(Array.isArray(rows) ? rows : [], 200, cid, fullPath))
+  }
+
+  if (method === "GET" && subPath === "/audit/my-logs") {
+    const limit = Math.min(200, Math.max(1, Number(req.nextUrl.searchParams.get("limit") || 50)))
+    const offset = Math.max(0, Number(req.nextUrl.searchParams.get("offset") || 0))
+    const params = new URLSearchParams({
+      select: "id,actor_user_id,actor_id,action,resource_type,resource_id,details,created_at",
+      actor_user_id: `eq.${user.sub}`,
+      order: "created_at.desc",
+      limit: String(limit),
+      offset: String(offset),
+    })
+    const restResp = await querySupabaseRest(`audit_logs?${params.toString()}`, token)
+    const rows = restResp && restResp.ok ? ((await restResp.json().catch(() => [])) as unknown[]) : []
+    return reply(jsonResp(Array.isArray(rows) ? rows : [], 200, cid, fullPath))
   }
 
   // ---- India 3D Geospatial ----

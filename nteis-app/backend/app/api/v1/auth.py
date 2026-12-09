@@ -10,7 +10,7 @@ from typing import Any, Dict, Optional
 from urllib.parse import quote, urlparse
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 import httpx
 from sqlalchemy import func, or_
@@ -189,6 +189,63 @@ def _find_local_db_user(db: Session, identifier: str) -> Optional[LocalAuthUser]
         return None
 
 
+def _is_secure_request(request: Request) -> bool:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "").lower()
+    return proto == "https"
+
+
+def _set_refresh_cookie(response: Response, request: Request, refresh_token: Optional[str]) -> None:
+    if not refresh_token:
+        return
+    response.set_cookie(
+        key="nteis_refresh",
+        value=refresh_token,
+        max_age=60 * 60 * 24 * 7,
+        httponly=True,
+        secure=_is_secure_request(request),
+        samesite="lax",
+        path="/api/v1/auth",
+    )
+
+
+def _clear_refresh_cookie(response: Response, request: Request) -> None:
+    response.delete_cookie(
+        key="nteis_refresh",
+        path="/api/v1/auth",
+        secure=_is_secure_request(request),
+        httponly=True,
+        samesite="lax",
+    )
+
+
+def _record_auth_audit(
+    db: Session,
+    *,
+    action: str,
+    actor_user_id: Optional[uuid.UUID],
+    actor_id: str,
+    resource_id: Optional[str],
+    details: Dict[str, Any],
+    client_ip: Optional[str],
+) -> None:
+    try:
+        ensure_sqlite_tables()
+        db.add(
+            AuditLog(
+                actor_user_id=actor_user_id,
+                actor_id=actor_id[:100] if actor_id else None,
+                action=action,
+                resource_type="user_profile",
+                resource_id=resource_id[:100] if resource_id else None,
+                details=details,
+                ip_address=client_ip,
+            )
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
 def _supabase_auth_headers() -> Dict[str, str]:
     assert settings.SUPABASE_PUBLISHABLE_KEY is not None
     return {
@@ -198,7 +255,12 @@ def _supabase_auth_headers() -> Dict[str, str]:
 
 
 def _authenticate_with_supabase(
-    email: str, password: str, db: Session, client_ip: Optional[str]
+    email: str,
+    password: str,
+    db: Session,
+    client_ip: Optional[str],
+    request: Optional[Request] = None,
+    response: Optional[Response] = None,
 ) -> Dict[str, Any]:
     if not _supabase_ready():
         raise HTTPException(
@@ -269,25 +331,22 @@ def _authenticate_with_supabase(
             role=verified["role"],
             auth_provider="supabase",
         )
-    try:
-        ensure_sqlite_tables()
-        db.add(
-            AuditLog(
-                actor_id=verified["username"],
-                action="auth.supabase_login",
-                resource_type="user_profile",
-                resource_id=str(verified.get("sub")),
-                details={"role": verified["role"], "provider": verified.get("provider")},
-                ip_address=client_ip,
-            )
-        )
-        db.commit()
-    except Exception:
-        db.rollback()
+    _record_auth_audit(
+        db,
+        action="auth.supabase_login",
+        actor_user_id=sub_uuid,
+        actor_id=verified["username"],
+        resource_id=str(verified.get("sub")),
+        details={"role": verified["role"], "provider": verified.get("provider")},
+        client_ip=client_ip,
+    )
+    if response is not None and request is not None:
+        _set_refresh_cookie(response, request, body.get("refresh_token"))
 
     return {
         "access_token": access_token,
         "token_type": "bearer",
+        "expires_in": body.get("expires_in"),
         "auth_provider": "supabase",
         "user": verified,
     }
@@ -511,15 +570,37 @@ def signup(
                     role=role,
                     auth_provider="supabase",
                 )
+            _record_auth_audit(
+                db,
+                action="auth.supabase_signup",
+                actor_user_id=supa_id,
+                actor_id=username or email,
+                resource_id=str(supa_id) if supa_id else None,
+                details={"role": role, "requires_confirmation": not bool(access_token)},
+                client_ip=client_ip,
+            )
+            identities = supa_user.get("identities")
+            empty_identities = isinstance(identities, list) and len(identities) == 0
             msg = (
                 "Account created in Supabase Auth."
                 if access_token
-                else "Account created in Supabase Auth. Check your email to confirm before login."
+                else (
+                    "This email already has a pending or registered account — re-submitting "
+                    "Create Account does NOT overwrite your original password. Confirm using "
+                    "the newest email link and sign in with your original password, or use "
+                    "Forgot password?."
+                    if empty_identities
+                    else (
+                        "Account created in Supabase Auth. Check your newest confirmation "
+                        "email before login."
+                    )
+                )
             )
             return {
                 "access_token": access_token,
                 "token_type": "bearer",
                 "requires_email_confirmation": not bool(access_token),
+                "already_registered": empty_identities,
                 "auth_provider": "supabase",
                 "user": {
                     "id": str(supa_id) if supa_id else supa_user.get("id"),
@@ -662,15 +743,20 @@ async def resend_confirmation(payload: ResendConfirmationRequest, request: Reque
                 if resp.headers.get("content-type", "").startswith("application/json")
                 else {}
             )
+            err_code = str(body.get("error_code") or "")
             detail = str(
                 body.get("msg")
                 or body.get("error_description")
                 or body.get("message")
                 or "Unable to resend confirmation email right now."
             )
-            if "rate" in detail.lower() or resp.status_code == 429:
+            if resp.status_code == 429 or "rate_limit" in err_code or "rate" in detail.lower():
                 raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=(
+                        "Email rate limit reached (~2 emails/hour on Supabase free tier). "
+                        "Wait a few minutes or disable Confirm email in Supabase Auth."
+                    ),
                 )
             raise HTTPException(status_code=400, detail=detail)
     except httpx.RequestError as exc:
@@ -720,15 +806,20 @@ async def recover_password(payload: PasswordRecoverRequest, request: Request):
                 if resp.headers.get("content-type", "").startswith("application/json")
                 else {}
             )
+            err_code = str(body.get("error_code") or "")
             detail = str(
                 body.get("msg")
                 or body.get("error_description")
                 or body.get("message")
                 or "Unable to send recovery email."
             )
-            if "rate" in detail.lower() or resp.status_code == 429:
+            if resp.status_code == 429 or "rate_limit" in err_code or "rate" in detail.lower():
                 raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=detail
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=(
+                        "Too many reset requests (~2 emails/hour on free tier). "
+                        "Wait before retrying."
+                    ),
                 )
     except httpx.RequestError as exc:
         logger.warning("Supabase recover error: %s", redact_sensitive_text(str(exc)))
@@ -747,6 +838,7 @@ async def recover_password(payload: PasswordRecoverRequest, request: Request):
 async def verify_otp_token(
     payload: VerifyOtpRequest,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
 ):
     """Verify Supabase confirmation or recovery token_hash and return verified JWT."""
@@ -816,9 +908,20 @@ async def verify_otp_token(
                 role=verified["role"],
                 auth_provider="supabase",
             )
+        _record_auth_audit(
+            db,
+            action="auth.supabase_verify",
+            actor_user_id=supa_id,
+            actor_id=verified["username"],
+            resource_id=str(verified.get("sub")),
+            details={"type": otp_type, "role": verified["role"]},
+            client_ip=client_ip,
+        )
+        _set_refresh_cookie(response, request, body.get("refresh_token"))
         return {
             "access_token": access_token,
             "token_type": "bearer",
+            "expires_in": body.get("expires_in"),
             "auth_provider": "supabase",
             "type": otp_type,
             "user": verified,
@@ -871,6 +974,15 @@ async def update_password(
         except httpx.RequestError as exc:
             logger.warning("Supabase password update error: %s", redact_sensitive_text(str(exc)))
             raise HTTPException(status_code=503, detail="Supabase Auth is unreachable right now.")
+        _record_auth_audit(
+            db,
+            action="auth.password_updated",
+            actor_user_id=parse_uuid_or_none(current_user.get("sub")),
+            actor_id=str(current_user.get("username") or ""),
+            resource_id=str(current_user.get("sub") or ""),
+            details={"provider": "supabase"},
+            client_ip=request.client.host if request.client else None,
+        )
         return {"updated": True, "message": "Password updated successfully."}
 
     uid = parse_uuid_or_none(current_user.get("sub"))
@@ -879,6 +991,15 @@ async def update_password(
         if db_user is not None:
             setattr(db_user, "hashed_password", get_password_hash(payload.password))
             db.commit()
+            _record_auth_audit(
+                db,
+                action="auth.password_updated",
+                actor_user_id=uid,
+                actor_id=str(current_user.get("username") or ""),
+                resource_id=str(uid),
+                details={"provider": "local"},
+                client_ip=request.client.host if request.client else None,
+            )
             return {"updated": True, "message": "Local account password updated."}
 
     raise HTTPException(
@@ -891,12 +1012,109 @@ async def update_password(
 async def supabase_login(
     payload: SupabaseLoginRequest,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
 ):
     """Sign in via Supabase Auth password grant and verify token against JWKS."""
     client_ip = request.client.host if request.client else "unknown"
     _check_auth_rate_limit(client_ip)
-    return _authenticate_with_supabase(payload.email, payload.password, db, client_ip)
+    return _authenticate_with_supabase(
+        payload.email, payload.password, db, client_ip, request=request, response=response
+    )
+
+
+@router.post("/auth/refresh", tags=["auth"])
+async def refresh_session(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Refresh an active Supabase session using the HttpOnly refresh cookie."""
+    client_ip = request.client.host if request.client else "unknown"
+    _check_auth_rate_limit(client_ip)
+    refresh_token = request.cookies.get("nteis_refresh")
+    if not refresh_token or not _supabase_ready():
+        _clear_refresh_cookie(response, request)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired. Please sign in again.",
+        )
+
+    assert settings.SUPABASE_URL is not None
+    url = f"{settings.SUPABASE_URL.rstrip('/')}/auth/v1/token?grant_type=refresh_token"
+    try:
+        resp = httpx.post(
+            url,
+            headers=_supabase_auth_headers(),
+            json={"refresh_token": refresh_token},
+            timeout=8.0,
+        )
+    except httpx.RequestError as exc:
+        logger.warning("Supabase refresh failed: %s", redact_sensitive_text(str(exc)))
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service unreachable.",
+        )
+
+    is_json = resp.headers.get("content-type", "").startswith("application/json")
+    body = resp.json() if is_json else {}
+    if resp.status_code != 200 or not body.get("access_token"):
+        _clear_refresh_cookie(response, request)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired. Please sign in again.",
+        )
+
+    verified = decode_external_token(str(body["access_token"]))
+    if verified is None:
+        _clear_refresh_cookie(response, request)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Failed to verify refreshed token.",
+        )
+
+    _set_refresh_cookie(response, request, body.get("refresh_token"))
+    _record_auth_audit(
+        db,
+        action="auth.token_refreshed",
+        actor_user_id=parse_uuid_or_none(verified.get("sub")),
+        actor_id=verified["username"],
+        resource_id=str(verified.get("sub")),
+        details={"role": verified["role"]},
+        client_ip=client_ip,
+    )
+    return {
+        "access_token": body["access_token"],
+        "token_type": "bearer",
+        "expires_in": body.get("expires_in"),
+        "auth_provider": "supabase",
+        "user": verified,
+    }
+
+
+@router.post("/auth/logout", tags=["auth"])
+async def logout_session(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Clear HttpOnly refresh cookie and record an authenticated logout audit event."""
+    _clear_refresh_cookie(response, request)
+    auth_hdr = request.headers.get("authorization") or ""
+    if auth_hdr.lower().startswith("bearer "):
+        token = auth_hdr[7:].strip()
+        user = decode_token(token) or decode_external_token(token)
+        if user is not None:
+            _record_auth_audit(
+                db,
+                action="auth.logout",
+                actor_user_id=parse_uuid_or_none(user.get("sub")),
+                actor_id=str(user.get("username") or user.get("sub") or ""),
+                resource_id=str(user.get("sub") or ""),
+                details={"provider": user.get("provider")},
+                client_ip=request.client.host if request.client else None,
+            )
+    return {"logged_out": True}
 
 
 @router.post("/auth/token", response_model=Token, tags=["auth"])

@@ -13,7 +13,7 @@ import { SpatialDialog } from "@/components/spatial/spatial-dialog"
 import { MotionMode, ParticleQuality, SpatialTheme } from "@/lib/motion/tokens"
 
 export default function SettingsPage() {
-  const { user, logout } = useAuth()
+  const { user, logout, isAuthenticated, isHydrated } = useAuth()
   const {
     theme,
     setTheme,
@@ -44,8 +44,9 @@ export default function SettingsPage() {
   }, [])
 
   useEffect(() => {
+    if (!isHydrated || !isAuthenticated) return
     loadHealthTelemetry()
-  }, [loadHealthTelemetry])
+  }, [isAuthenticated, isHydrated, loadHealthTelemetry])
 
   const handleConfirmLogout = () => {
     setConfirmSignOut(false)

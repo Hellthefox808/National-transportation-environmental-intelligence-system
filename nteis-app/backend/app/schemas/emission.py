@@ -155,6 +155,7 @@ class AlertEventRead(BaseModel):
 class AuditLogRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: Any
+    actor_user_id: Optional[Any] = None
     actor_id: Optional[str] = None
     action: str
     resource_type: str

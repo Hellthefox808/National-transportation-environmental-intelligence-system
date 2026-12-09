@@ -31,19 +31,63 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   return config
 })
 
-// Response error handling
+let inflightRefreshPromise: Promise<{ access_token: string; user: { username: string; role: string } } | null> | null = null
+
+async function tryRefreshSession(): Promise<{ access_token: string; user: { username: string; role: string } } | null> {
+  if (typeof window === "undefined") return null
+  if (!inflightRefreshPromise) {
+    inflightRefreshPromise = fetch(`${API_BASE}/auth/refresh`, {
+      method: "POST",
+      cache: "no-store",
+    })
+      .then(async (res) => {
+        if (!res.ok) return null
+        const data = (await res.json()) as {
+          access_token?: string
+          user?: { username: string; role: string }
+        }
+        if (data.access_token && data.user) {
+          localStorage.setItem("nteis_token", data.access_token)
+          localStorage.setItem("nteis_user", JSON.stringify(data.user))
+          window.dispatchEvent(
+            new CustomEvent("nteis:token-refreshed", {
+              detail: { token: data.access_token, user: data.user },
+            }),
+          )
+          return { access_token: data.access_token, user: data.user }
+        }
+        return null
+      })
+      .catch(() => null)
+      .finally(() => {
+        inflightRefreshPromise = null
+      })
+  }
+  return inflightRefreshPromise
+}
+
+// Response error handling with transparent single-flight session refresh
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
-    const requestUrl = String(error.config?.url || "")
+  async (error) => {
+    const originalRequest = error.config as (InternalAxiosRequestConfig & { _retry?: boolean }) | undefined
+    const requestUrl = String(originalRequest?.url || "")
     const isAuthRequest =
       requestUrl.includes("/auth/token") ||
       requestUrl.includes("/auth/supabase/login") ||
       requestUrl.includes("/auth/signup") ||
       requestUrl.includes("/auth/resend") ||
       requestUrl.includes("/auth/recover") ||
-      requestUrl.includes("/auth/verify")
-    if (error.response?.status === 401 && !isAuthRequest) {
+      requestUrl.includes("/auth/verify") ||
+      requestUrl.includes("/auth/refresh") ||
+      requestUrl.includes("/auth/logout")
+    if (error.response?.status === 401 && !isAuthRequest && originalRequest && !originalRequest._retry) {
+      originalRequest._retry = true
+      const refreshed = await tryRefreshSession()
+      if (refreshed?.access_token) {
+        originalRequest.headers.Authorization = `Bearer ${refreshed.access_token}`
+        return api(originalRequest)
+      }
       if (typeof window !== "undefined") {
         localStorage.removeItem("nteis_token")
         localStorage.removeItem("nteis_user")
@@ -283,6 +327,7 @@ export interface SignupResult {
   access_token?: string | null
   token_type: string
   requires_email_confirmation: boolean
+  already_registered?: boolean
   auth_provider: string
   user: {
     id?: string
@@ -409,6 +454,11 @@ export async function exportReportJson(mode?: string): Promise<Record<string, un
 
 export async function listAuditLogs(limit = 50): Promise<AuditLogRow[]> {
   const response = await api.get("/audit/logs", { params: { limit } })
+  return response.data
+}
+
+export async function listMyAuditLogs(limit = 50): Promise<AuditLogRow[]> {
+  const response = await api.get("/audit/my-logs", { params: { limit } })
   return response.data
 }
 

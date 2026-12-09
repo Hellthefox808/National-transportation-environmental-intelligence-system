@@ -8,6 +8,18 @@ export interface VerifiedUser {
   provider: "supabase_jwks"
 }
 
+const URI_CREDENTIAL_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^:\s/@]+:)([^@\s/]+)(@)/g
+const BEARER_TOKEN_RE = /(Bearer\s+)[A-Za-z0-9._-]+/gi
+const SECRET_PREFIX_RE = /\b(sbp_|sb_secret_|ghp_|AKIA)[A-Za-z0-9_-]{8,}\b/g
+
+export function redactSensitiveText(value: string): string {
+  if (!value) return value
+  return value
+    .replace(URI_CREDENTIAL_RE, "$1[REDACTED]$3")
+    .replace(BEARER_TOKEN_RE, "$1[REDACTED]")
+    .replace(SECRET_PREFIX_RE, "$1[REDACTED]")
+}
+
 const ALLOWED_ROLES = new Set(["viewer", "analyst", "auditor", "administrator"])
 const JWKS_TTL_MS = 300_000
 
@@ -201,5 +213,93 @@ export async function querySupabaseRest(
     return await fetch(url, { ...init, headers, cache: "no-store" })
   } catch {
     return null
+  }
+}
+
+export async function resolveUserProfile(
+  verified: VerifiedUser,
+  token: string,
+): Promise<VerifiedUser | null> {
+  const resp = await querySupabaseRest(
+    `user_profiles?id=eq.${encodeURIComponent(verified.sub)}&select=role,username,is_active&limit=1`,
+    token,
+  )
+  if (!resp || !resp.ok) return verified
+  const rows = (await resp.json().catch(() => [])) as Array<{
+    role?: string
+    username?: string | null
+    is_active?: boolean
+  }>
+  if (!Array.isArray(rows) || rows.length === 0) return verified
+  const row = rows[0]
+  if (row.is_active === false) {
+    return null
+  }
+  const dbRole = String(row.role || "").trim().toLowerCase()
+  const resolvedRole =
+    verified.role === "viewer" && ALLOWED_ROLES.has(dbRole)
+      ? (dbRole as VerifiedUser["role"])
+      : verified.role
+  const resolvedUsername =
+    row.username && row.username.trim() ? row.username.trim() : verified.username
+  return {
+    ...verified,
+    username: resolvedUsername,
+    role: resolvedRole,
+  }
+}
+
+export type AllowedAuditAction =
+  | "auth.supabase_login"
+  | "auth.supabase_verify"
+  | "auth.password_updated"
+  | "auth.token_refreshed"
+  | "auth.logout"
+  | "emission_record.create"
+  | "alert_event.triggered"
+  | "report.exported"
+
+export async function recordAuditEvent(
+  token: string,
+  user: VerifiedUser,
+  entry: {
+    action: AllowedAuditAction
+    resourceType: string
+    resourceId?: string | null
+    details?: Record<string, unknown>
+    userAgent?: string | null
+  },
+): Promise<void> {
+  try {
+    const resp = await querySupabaseRest("audit_logs", token, {
+      method: "POST",
+      headers: { Prefer: "return=minimal" },
+      body: JSON.stringify({
+        actor_user_id: user.sub,
+        actor_id: user.username.slice(0, 100),
+        action: entry.action,
+        resource_type: entry.resourceType.slice(0, 50),
+        resource_id: entry.resourceId ? entry.resourceId.slice(0, 100) : null,
+        details: entry.details ?? {},
+        user_agent: entry.userAgent ? redactSensitiveText(entry.userAgent).slice(0, 240) : null,
+      }),
+    })
+    if (resp && !resp.ok) {
+      console.warn(
+        JSON.stringify({
+          event: "audit_insert_failed",
+          action: entry.action,
+          status: resp.status,
+        }),
+      )
+    }
+  } catch (err) {
+    console.warn(
+      JSON.stringify({
+        event: "audit_insert_error",
+        action: entry.action,
+        error: redactSensitiveText(err instanceof Error ? err.message : "unknown"),
+      }),
+    )
   }
 }

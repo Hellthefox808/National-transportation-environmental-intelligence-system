@@ -245,3 +245,16 @@ def test_supabase_migration_enforces_postgis_and_strict_rls():
         assert f"ALTER TABLE public.{tbl} ENABLE ROW LEVEL SECURITY;" in auth_sql
         assert f"ALTER TABLE public.{tbl} FORCE ROW LEVEL SECURITY;" in auth_sql
     assert "REVOKE ALL ON FUNCTION public.handle_new_auth_user()" in auth_sql
+
+    audit_migration = (
+        REPO_ROOT
+        / "supabase"
+        / "migrations"
+        / "20261209000004_nteis_audit_logging_rls.sql"
+    )
+    assert audit_migration.exists()
+    audit_sql = audit_migration.read_text(encoding="utf-8")
+    assert "audit_logs_authenticated_read" in audit_sql
+    assert "audit_logs_authenticated_insert" in audit_sql
+    assert "alert_events_analyst_insert" in audit_sql
+    assert "REVOKE ALL ON FUNCTION public.rls_auto_enable()" in audit_sql

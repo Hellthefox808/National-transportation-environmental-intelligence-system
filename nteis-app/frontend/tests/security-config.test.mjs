@@ -96,8 +96,19 @@ test("auth callback page and serverless verification/recovery routes are wired s
     path.join(frontendRoot, "src", "app", "api", "v1", "[...path]", "route.ts"),
     "utf8",
   )
-  for (const endpoint of ["/auth/resend", "/auth/recover", "/auth/verify", "/auth/update-password"]) {
+  for (const endpoint of [
+    "/auth/resend",
+    "/auth/recover",
+    "/auth/verify",
+    "/auth/update-password",
+    "/auth/refresh",
+    "/auth/logout",
+    "/audit/logs",
+    "/audit/my-logs",
+  ]) {
     assert.equal(routeSource.includes(endpoint), true, `Missing serverless endpoint ${endpoint}`)
   }
   assert.equal(routeSource.includes("resolveSafeCallbackUrl"), true)
+  assert.equal(routeSource.includes("recordAuditEvent"), true)
+  assert.equal(routeSource.includes("resolveUserProfile"), true)
 })
