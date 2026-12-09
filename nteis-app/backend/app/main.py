@@ -32,7 +32,9 @@ from app.db.bootstrap import initialize_local_database
 logger = logging.getLogger("nteis.api")
 if not logger.handlers:
     handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(message)s"))
     logger.addHandler(handler)
+logger.propagate = False
 logger.setLevel(getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO))
 
 _metrics_lock = Lock()
@@ -106,18 +108,18 @@ async def security_and_observability_middleware(request: Request, call_next):
             _metrics["latency_ms_sum"] += elapsed_ms
             if status_code >= 500:
                 _metrics["requests_5xx_total"] += 1
-        logger.info(
-            json.dumps(
-                {
-                    "event": "http_request",
-                    "correlation_id": correlation_id,
-                    "method": request.method,
-                    "path": request.url.path,
-                    "status_code": status_code,
-                    "latency_ms": round(elapsed_ms, 2),
-                }
-            )
-        )
+        payload = {
+            "event": "http_request",
+            "correlation_id": correlation_id,
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": status_code,
+            "latency_ms": round(elapsed_ms, 2),
+        }
+        if status_code in (401, 403, 429):
+            logger.warning(json.dumps({**payload, "event": "security_boundary"}))
+        else:
+            logger.info(json.dumps(payload))
 
 
 @app.exception_handler(RequestValidationError)

@@ -58,6 +58,24 @@ BEGIN
         IF NOT EXISTS (
             SELECT 1 FROM pg_policies
              WHERE schemaname = 'public'
+               AND tablename = 'audit_logs'
+               AND policyname = 'audit_logs_authenticated_read'
+        ) THEN
+            RAISE EXCEPTION 'Missing actor/auditor read policy on public.audit_logs';
+        END IF;
+
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_policies
+             WHERE schemaname = 'public'
+               AND tablename = 'audit_logs'
+               AND policyname = 'audit_logs_authenticated_insert'
+        ) THEN
+            RAISE EXCEPTION 'Missing authenticated self-insert policy on public.audit_logs';
+        END IF;
+
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_policies
+             WHERE schemaname = 'public'
                AND tablename = 'emission_records'
                AND policyname = 'emission_records_owner_select'
         ) THEN
