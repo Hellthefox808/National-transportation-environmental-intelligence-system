@@ -202,6 +202,7 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
 
     id = Column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    actor_user_id = Column(Uuid(as_uuid=True), nullable=True, index=True)
     actor_id = Column(String(100), nullable=True)
     action = Column(String(100), nullable=False)
     resource_type = Column(String(50), nullable=False)

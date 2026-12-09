@@ -157,10 +157,11 @@ export function SpatialBackdrop() {
             key={note.id}
             role="status"
             className={cn(
-              "pointer-events-auto rounded-xl px-4 py-3 material-crystal animate-spatial-enter flex items-start justify-between gap-3",
-              note.tone === "error" && "border-red-500/40",
-              note.tone === "success" && "border-emerald-500/40",
-              note.tone === "warning" && "border-amber-500/40",
+              "pointer-events-auto rounded-xl px-4 py-3 material-solid shadow-xl border-l-4 animate-spatial-enter flex items-start justify-between gap-3",
+              note.tone === "error" && "border-red-500/35 border-l-red-600 dark:border-l-red-400",
+              note.tone === "success" && "border-emerald-500/35 border-l-emerald-600 dark:border-l-emerald-400",
+              note.tone === "warning" && "border-amber-500/35 border-l-amber-600 dark:border-l-amber-400",
+              note.tone === "info" && "border-teal-500/35 border-l-teal-600 dark:border-l-teal-400",
             )}
           >
             <div className="min-w-0">

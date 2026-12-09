@@ -19,6 +19,8 @@ export default function RootPage() {
       rawHash.includes("error=") ||
       rawHash.includes("error_description=") ||
       rawSearch.includes("token_hash=") ||
+      rawSearch.includes("code=") ||
+      rawSearch.includes("error=") ||
       rawSearch.includes("error_description=")
 
     if (hasAuthRedirect) {
