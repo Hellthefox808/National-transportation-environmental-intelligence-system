@@ -25,6 +25,7 @@ export default function AuthCallbackPage() {
   const [resendInfo, setResendInfo] = useState("")
   const [newPassword, setNewPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
+  const [formError, setFormError] = useState("")
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
@@ -147,12 +148,18 @@ export default function AuthCallbackPage() {
 
   const handlePasswordUpdate = async (e: React.FormEvent) => {
     e.preventDefault()
+    setFormError("")
     if (newPassword !== confirmPassword) {
-      setMessage("Passwords do not match.")
+      setFormError("Passwords do not match.")
       return
     }
-    if (newPassword.length < 12) {
-      setMessage("Use at least 12 characters with uppercase, lowercase, and a number.")
+    const strongPw =
+      newPassword.length >= 12 &&
+      /[a-z]/.test(newPassword) &&
+      /[A-Z]/.test(newPassword) &&
+      /[0-9]/.test(newPassword)
+    if (!strongPw) {
+      setFormError("Use at least 12 characters with uppercase, lowercase, and a number.")
       return
     }
     setSubmitting(true)
@@ -168,7 +175,7 @@ export default function AuthCallbackPage() {
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
         "Could not update password."
-      setMessage(detail)
+      setFormError(detail)
     } finally {
       setSubmitting(false)
     }
@@ -225,8 +232,12 @@ export default function AuthCallbackPage() {
                 placeholder="Minimum 12 characters"
                 helperText="Include uppercase, lowercase, and a number."
                 autoComplete="new-password"
+                aria-invalid={formError ? true : undefined}
                 value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
+                onChange={(e) => {
+                  setNewPassword(e.target.value)
+                  if (formError) setFormError("")
+                }}
                 required
               />
               <Input
@@ -234,10 +245,22 @@ export default function AuthCallbackPage() {
                 type="password"
                 placeholder="Re-enter password"
                 autoComplete="new-password"
+                aria-invalid={formError ? true : undefined}
                 value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
+                onChange={(e) => {
+                  setConfirmPassword(e.target.value)
+                  if (formError) setFormError("")
+                }}
                 required
               />
+              {formError && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-sm text-red-700 dark:text-red-300"
+                >
+                  {formError}
+                </div>
+              )}
               <Button type="submit" className="w-full" isLoading={submitting}>
                 Save new password
               </Button>

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import { AppShell } from "@/components/layout"
+import { useAuth } from "@/contexts/auth-context"
 import {
   EmissionRecordRow,
   IndicatorDefinition,
@@ -48,6 +49,7 @@ const DOMAIN_META: Record<
 }
 
 export default function DomainsPage() {
+  const { isAuthenticated, isHydrated } = useAuth()
   const [domain, setDomain] = useState<DomainKey>("road")
   const [indicators, setIndicators] = useState<IndicatorDefinition[]>([])
   const [records, setRecords] = useState<EmissionRecordRow[]>([])
@@ -72,8 +74,9 @@ export default function DomainsPage() {
   }, [])
 
   useEffect(() => {
+    if (!isHydrated || !isAuthenticated) return
     loadDomain(domain)
-  }, [domain, loadDomain])
+  }, [domain, isAuthenticated, isHydrated, loadDomain])
 
   const meta = DOMAIN_META[domain]
 
