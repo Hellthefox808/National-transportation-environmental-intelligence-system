@@ -1,21 +1,31 @@
 import { randomUUID } from "node:crypto"
 import { NextRequest, NextResponse } from "next/server"
 import {
+  deterministicQuickUserId,
   getSupabaseConfig,
+  isQuickEmailLoginEnabled,
   querySupabaseRest,
   recordAuditEvent,
   redactSensitiveText,
   resolveUserProfile,
+  signQuickEmailJwt,
   VerifiedUser,
+  verifyQuickEmailJwt,
   verifySupabaseJwt,
 } from "@/lib/serverless/auth"
 import {
   ALERT_BOUNDARY_NOTICE,
   ALLOWED_SYNTHETIC_DATASETS,
+  buildQuickShowcaseAlerts,
+  buildQuickShowcaseAuditLogs,
+  buildQuickShowcaseRecords,
   calculateEmission,
   calculateEvGrid,
   DEFAULT_ALERT_RULES,
+  DEMO_STATA_FILENAME,
   EMISSION_BOUNDARY_NOTICE,
+  getDemoStataInfo,
+  getDemoStataPreview,
   getIndiaNetworkGeojson,
   getIndiaStateDetail,
   getIndiaStatesGeojson,
@@ -31,6 +41,24 @@ export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
+const MAX_QUICK_USERS = 100
+const MAX_QUICK_ITEMS_PER_USER = 100
+const quickRecordsByUser = new Map<string, Array<Record<string, unknown>>>()
+const quickAlertsByUser = new Map<string, Array<Record<string, unknown>>>()
+const quickAuditByUser = new Map<string, Array<Record<string, unknown>>>()
+
+function appendQuickEntry(
+  store: Map<string, Array<Record<string, unknown>>>,
+  userId: string,
+  entry: Record<string, unknown>,
+): void {
+  if (!store.has(userId) && store.size >= MAX_QUICK_USERS) {
+    const oldest = store.keys().next().value
+    if (oldest) store.delete(oldest)
+  }
+  const current = store.get(userId) || []
+  store.set(userId, [entry, ...current].slice(0, MAX_QUICK_ITEMS_PER_USER))
+}
 
 function resolveSafeCallbackUrl(req: NextRequest, candidate?: unknown): string {
   const proto = (req.headers.get("x-forwarded-proto") || req.nextUrl.protocol.replace(":", "") || "https").trim()
@@ -150,10 +178,16 @@ async function requireAuth(
   const token = extractBearer(req)
   if (!token) return null
   const verified = await verifySupabaseJwt(token)
-  if (!verified) return null
-  const user = await resolveUserProfile(verified, token)
-  if (!user) return null
-  return { user, token }
+  if (verified) {
+    const user = await resolveUserProfile(verified, token)
+    if (!user) return null
+    return { user, token }
+  }
+  const quickUser = verifyQuickEmailJwt(token, "quick_email")
+  if (quickUser) {
+    return { user: quickUser, token }
+  }
+  return null
 }
 
 function hasRole(user: VerifiedUser, required: "analyst" | "auditor"): boolean {
@@ -173,6 +207,7 @@ function csvCell(v: unknown): string {
 }
 
 async function fetchUserRecords(
+  user: VerifiedUser,
   token: string,
   mode?: string | null,
   pollutant?: string | null,
@@ -180,6 +215,19 @@ async function fetchUserRecords(
   limit = 100,
   offset = 0,
 ): Promise<Array<Record<string, unknown>>> {
+  if (user.provider === "quick_email") {
+    const custom = quickRecordsByUser.get(user.sub) || []
+    const baseline = buildQuickShowcaseRecords(user.sub, user.username)
+    const all = [...custom, ...baseline]
+    const m = mode?.trim().toLowerCase()
+    const p = pollutant?.trim().toLowerCase()
+    const rp = reportingPeriod?.trim()
+    return all
+      .filter((r) => (!m || String(r.transport_mode || "").toLowerCase() === m))
+      .filter((r) => (!p || String(r.pollutant || "").toLowerCase() === p))
+      .filter((r) => (!rp || String(r.reporting_period || "") === rp))
+      .slice(offset, offset + limit)
+  }
   const params = new URLSearchParams({
     select:
       "id,owner_user_id,transport_mode,vehicle_category,fuel_category,distance_km,fuel_consumed_l,pollutant,emission_value,emission_unit,provenance_class,methodology_version,emission_factor_id,emission_factor_version,reporting_period,calculation_timestamp,source_dataset,quality_validation_status,notes",
@@ -211,6 +259,119 @@ async function probeSupabaseAuthHealth(): Promise<string> {
   }
 }
 
+const BACKEND_OFFLINE_COOLDOWN_MS = 10_000
+let backendOfflineUntil = 0
+
+function resolveBackendProxyOrigin(req: NextRequest): string | null {
+  const raw = (process.env.BACKEND_INTERNAL_URL || process.env.BACKEND_API_ORIGIN || "").trim()
+  if (!raw) return null
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null
+    const reqHost = (req.headers.get("host") || req.nextUrl.host || "").trim().toLowerCase()
+    // Guard against accidental self-proxy loops
+    if (reqHost && parsed.host.toLowerCase() === reqHost) return null
+    if (req.headers.get("x-nteis-proxied") === "1") return null
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, "")}`
+  } catch {
+    return null
+  }
+}
+
+async function tryProxyToBackend(
+  req: NextRequest,
+  subPath: string,
+  fullPath: string,
+  method: string,
+  cid: string,
+): Promise<NextResponse | null> {
+  const origin = resolveBackendProxyOrigin(req)
+  if (!origin) return null
+
+  const bypassCooldown = subPath === "/health" || subPath === "/health/ready"
+  if (!bypassCooldown && Date.now() < backendOfflineUntil) {
+    return null
+  }
+
+  const targetUrl = `${origin}/api/v1${subPath}${req.nextUrl.search}`
+  const forwardHeaders = new Headers()
+  for (const name of [
+    "authorization",
+    "content-type",
+    "accept",
+    "cookie",
+    "origin",
+    "user-agent",
+    "x-forwarded-for",
+    "x-forwarded-proto",
+    "x-forwarded-host",
+  ]) {
+    const val = req.headers.get(name)
+    if (val) forwardHeaders.set(name, val)
+  }
+  forwardHeaders.set("x-correlation-id", cid)
+  forwardHeaders.set("x-nteis-proxied", "1")
+
+  const timeoutMs =
+    origin.includes("localhost") || origin.includes("127.0.0.1") ? 1800 : 10_000
+
+  let bodyBuf: ArrayBuffer | undefined
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    try {
+      bodyBuf = await req.clone().arrayBuffer()
+    } catch {
+      bodyBuf = undefined
+    }
+  }
+
+  try {
+    const upstream = await fetch(targetUrl, {
+      method,
+      headers: forwardHeaders,
+      body: bodyBuf && bodyBuf.byteLength > 0 ? bodyBuf : undefined,
+      redirect: "manual",
+      cache: "no-store",
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    backendOfflineUntil = 0
+
+    const outHeaders = new Headers()
+    for (const name of [
+      "content-type",
+      "content-disposition",
+      "cache-control",
+      "www-authenticate",
+      "x-correlation-id",
+    ]) {
+      const val = upstream.headers.get(name)
+      if (val) outHeaders.set(name, val)
+    }
+
+    const setCookies =
+      typeof upstream.headers.getSetCookie === "function"
+        ? upstream.headers.getSetCookie()
+        : []
+    if (setCookies.length > 0) {
+      for (const cookie of setCookies) {
+        outHeaders.append("set-cookie", cookie)
+      }
+    } else {
+      const rawSetCookie = upstream.headers.get("set-cookie")
+      if (rawSetCookie) outHeaders.append("set-cookie", rawSetCookie)
+    }
+
+    const payload = await upstream.arrayBuffer()
+    const res = new NextResponse(payload, {
+      status: upstream.status,
+      headers: outHeaders,
+    })
+    return withHeaders(res, cid, fullPath)
+  } catch {
+    backendOfflineUntil = Date.now() + BACKEND_OFFLINE_COOLDOWN_MS
+    return null
+  }
+}
+
 async function handleRequest(
   req: NextRequest,
   context: { params: Promise<{ path: string[] }> },
@@ -224,6 +385,13 @@ async function handleRequest(
   const state: { actorSub?: string; logged: boolean } = { logged: false }
 
   try {
+    if (method !== "OPTIONS") {
+      const proxied = await tryProxyToBackend(req, subPath, fullPath, method, cid)
+      if (proxied) {
+        emitRequestLog(cid, method, fullPath, proxied.status, startedAt, undefined, "fastapi_proxy")
+        return proxied
+      }
+    }
     const res = await dispatchRoute(req, subPath, fullPath, method, cid, startedAt, state)
     if (!state.logged && method !== "OPTIONS") {
       emitRequestLog(cid, method, fullPath, res.status, startedAt, state.actorSub)
@@ -310,6 +478,7 @@ async function dispatchRoute(
         supabase_configured: supa.configured,
         supabase_url: supa.url || null,
         local_signup_enabled: false,
+        quick_email_login: isQuickEmailLoginEnabled(),
         password_policy: {
           min_length: 12,
           requires_upper_lower_digit: true,
@@ -319,6 +488,60 @@ async function dispatchRoute(
       cid,
       fullPath,
     )
+  }
+
+  if (method === "POST" && subPath === "/auth/quick-email") {
+    if (!isQuickEmailLoginEnabled()) {
+      return reply(
+        jsonResp({ detail: "Quick email login is disabled." }, 403, cid, fullPath),
+        "quick_email_disabled",
+      )
+    }
+    let body: Record<string, unknown> = {}
+    try {
+      body = (await req.json()) as Record<string, unknown>
+    } catch {
+      return reply(jsonResp({ detail: "Invalid JSON body." }, 400, cid, fullPath))
+    }
+    const email = String(body.email || "").trim().toLowerCase()
+    if (!EMAIL_RE.test(email)) {
+      return reply(jsonResp({ detail: "Valid email address is required." }, 400, cid, fullPath))
+    }
+    const userId = deterministicQuickUserId(email)
+    const accessToken = signQuickEmailJwt(email, "access")
+    const refreshToken = signQuickEmailJwt(email, "refresh")
+    state.actorSub = userId
+    appendQuickEntry(quickAuditByUser, userId, {
+      id: randomUUID(),
+      actor_user_id: userId,
+      actor_id: email.slice(0, 100),
+      action: "auth.quick_email_login",
+      resource_type: "user_profile",
+      resource_id: userId,
+      details: { role: "analyst", provider: "quick_email" },
+      created_at: new Date().toISOString(),
+    })
+    const okRes = jsonResp(
+      {
+        access_token: accessToken,
+        token_type: "bearer",
+        expires_in: 14400,
+        auth_provider: "quick_email",
+        user: {
+          id: userId,
+          sub: userId,
+          username: email,
+          email,
+          role: "analyst",
+          provider: "quick_email",
+        },
+      },
+      200,
+      cid,
+      fullPath,
+    )
+    setRefreshCookie(okRes, req, refreshToken)
+    return reply(okRes)
   }
 
   // ---- Auth Routes (Hosted Supabase Auth + JWKS) ----
@@ -376,22 +599,35 @@ async function dispatchRoute(
     }
 
     const callbackUrl = resolveSafeCallbackUrl(req, body.redirect_to)
-    const resp = await fetch(
-      `${supa.url}/auth/v1/signup?redirect_to=${encodeURIComponent(callbackUrl)}`,
-      {
-        method: "POST",
-        headers: {
-          apikey: supa.publishableKey,
-          "Content-Type": "application/json",
+    let resp: Response
+    try {
+      resp = await fetch(
+        `${supa.url}/auth/v1/signup?redirect_to=${encodeURIComponent(callbackUrl)}`,
+        {
+          method: "POST",
+          headers: {
+            apikey: supa.publishableKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            email,
+            password,
+            data: { full_name: fullName, username },
+          }),
+          cache: "no-store",
         },
-        body: JSON.stringify({
-          email,
-          password,
-          data: { full_name: fullName, username },
-        }),
-        cache: "no-store",
-      },
-    )
+      )
+    } catch {
+      return reply(
+        jsonResp(
+          { detail: "Supabase Auth is unreachable right now. Check network connectivity and retry." },
+          503,
+          cid,
+          fullPath,
+        ),
+        "signup_supabase_unreachable",
+      )
+    }
     const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
     if (!resp.ok) {
       const errCode = String(supaJson.error_code || "")
@@ -401,6 +637,12 @@ async function dispatchRoute(
           supaJson.message ||
           "Supabase signup rejected.",
       )
+      if (resp.status >= 500) {
+        return reply(
+          jsonResp({ detail: "Supabase Auth service is temporarily unavailable." }, 503, cid, fullPath),
+          `signup_upstream_${resp.status}`,
+        )
+      }
       if (resp.status === 429 || errCode.includes("rate_limit") || msg.toLowerCase().includes("rate limit")) {
         return jsonResp(
           {
@@ -425,20 +667,42 @@ async function dispatchRoute(
     const supaUser = (supaJson.user as Record<string, unknown>) || supaJson
     const emptyIdentities =
       Array.isArray(supaUser.identities) && supaUser.identities.length === 0
-    return jsonResp(
+    let resolvedUser = {
+      id: (supaUser.id as string | null) || null,
+      email,
+      username: username || email,
+      full_name: fullName || null,
+      role: "viewer",
+    }
+    if (accessToken) {
+      const verifiedRaw = await verifySupabaseJwt(accessToken)
+      const verified = verifiedRaw ? await resolveUserProfile(verifiedRaw, accessToken) : null
+      if (verified) {
+        state.actorSub = verified.sub
+        resolvedUser = {
+          id: verified.id,
+          email,
+          username: verified.username || username || email,
+          full_name: fullName || null,
+          role: verified.role,
+        }
+        await recordAuditEvent(accessToken, verified, {
+          action: "auth.supabase_login",
+          resourceType: "user_profile",
+          resourceId: verified.sub,
+          details: { role: verified.role, event: "autoconfirm_signup" },
+          userAgent,
+        })
+      }
+    }
+    const signupRes = jsonResp(
       {
         access_token: accessToken,
         token_type: "bearer",
         requires_email_confirmation: !accessToken,
         already_registered: emptyIdentities,
         auth_provider: "supabase",
-        user: {
-          id: supaUser.id || null,
-          email,
-          username: username || email,
-          full_name: fullName || null,
-          role: "viewer",
-        },
+        user: resolvedUser,
         message: accessToken
           ? "Account created in Supabase Auth."
           : emptyIdentities
@@ -449,6 +713,10 @@ async function dispatchRoute(
       cid,
       fullPath,
     )
+    if (accessToken) {
+      setRefreshCookie(signupRes, req, supaJson.refresh_token)
+    }
+    return reply(signupRes)
   }
 
   if (method === "POST" && subPath === "/auth/resend") {
@@ -466,24 +734,38 @@ async function dispatchRoute(
       return jsonResp({ detail: "Valid email address is required." }, 400, cid, fullPath)
     }
     const callbackUrl = resolveSafeCallbackUrl(req, body.redirect_to)
-    const resp = await fetch(
-      `${supa.url}/auth/v1/resend?redirect_to=${encodeURIComponent(callbackUrl)}`,
-      {
-        method: "POST",
-        headers: {
-          apikey: supa.publishableKey,
-          "Content-Type": "application/json",
+    let resp: Response
+    try {
+      resp = await fetch(
+        `${supa.url}/auth/v1/resend?redirect_to=${encodeURIComponent(callbackUrl)}`,
+        {
+          method: "POST",
+          headers: {
+            apikey: supa.publishableKey,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ type: "signup", email }),
+          cache: "no-store",
         },
-        body: JSON.stringify({ type: "signup", email }),
-        cache: "no-store",
-      },
-    )
+      )
+    } catch {
+      return reply(
+        jsonResp({ detail: "Supabase Auth is unreachable right now." }, 503, cid, fullPath),
+        "resend_supabase_unreachable",
+      )
+    }
     if (!resp.ok) {
       const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
       const errCode = String(supaJson.error_code || "")
       const msg = String(
         supaJson.msg || supaJson.error_description || supaJson.message || "Unable to resend link.",
       )
+      if (resp.status >= 500) {
+        return reply(
+          jsonResp({ detail: "Supabase Auth service is temporarily unavailable." }, 503, cid, fullPath),
+          `resend_upstream_${resp.status}`,
+        )
+      }
       if (resp.status === 429 || errCode.includes("rate_limit") || msg.toLowerCase().includes("rate limit")) {
         return jsonResp(
           {
@@ -523,31 +805,57 @@ async function dispatchRoute(
       return jsonResp({ detail: "Valid email address is required." }, 400, cid, fullPath)
     }
     const callbackUrl = resolveSafeCallbackUrl(req, body.redirect_to)
-    const resp = await fetch(
-      `${supa.url}/auth/v1/recover?redirect_to=${encodeURIComponent(callbackUrl)}`,
-      {
-        method: "POST",
-        headers: {
-          apikey: supa.publishableKey,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ email }),
-        cache: "no-store",
-      },
-    )
-    if (resp.status === 429) {
-      return reply(
-        jsonResp(
-          {
-            detail:
-              "Too many reset requests (~2 emails/hour on Supabase free tier). Wait before trying again.",
+    let resp: Response
+    try {
+      resp = await fetch(
+        `${supa.url}/auth/v1/recover?redirect_to=${encodeURIComponent(callbackUrl)}`,
+        {
+          method: "POST",
+          headers: {
+            apikey: supa.publishableKey,
+            "Content-Type": "application/json",
           },
-          429,
-          cid,
-          fullPath,
-        ),
-        "supabase_recover_rate_limited",
+          body: JSON.stringify({ email }),
+          cache: "no-store",
+        },
       )
+    } catch {
+      return reply(
+        jsonResp({ detail: "Supabase Auth is unreachable right now." }, 503, cid, fullPath),
+        "recover_supabase_unreachable",
+      )
+    }
+    if (!resp.ok) {
+      const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
+      const errCode = String(supaJson.error_code || "")
+      const msg = String(
+        supaJson.msg || supaJson.error_description || supaJson.message || "",
+      )
+      if (resp.status === 429 || errCode.includes("rate_limit") || msg.toLowerCase().includes("rate limit")) {
+        return reply(
+          jsonResp(
+            {
+              detail:
+                "Too many reset requests (~2 emails/hour on Supabase free tier). Wait before trying again.",
+            },
+            429,
+            cid,
+            fullPath,
+          ),
+          "supabase_recover_rate_limited",
+        )
+      }
+      if (resp.status >= 500) {
+        return reply(
+          jsonResp(
+            { detail: "Supabase Auth service is temporarily unavailable." },
+            503,
+            cid,
+            fullPath,
+          ),
+          `supabase_recover_upstream_${resp.status}`,
+        )
+      }
     }
     return reply(
       jsonResp(
@@ -582,17 +890,31 @@ async function dispatchRoute(
     if (!["signup", "email", "recovery", "magiclink"].includes(otpType)) {
       return reply(jsonResp({ detail: "Unsupported verification type." }, 400, cid, fullPath))
     }
-    const resp = await fetch(`${supa.url}/auth/v1/verify`, {
-      method: "POST",
-      headers: {
-        apikey: supa.publishableKey,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ token_hash: tokenHash, type: otpType }),
-      cache: "no-store",
-    })
+    let resp: Response
+    try {
+      resp = await fetch(`${supa.url}/auth/v1/verify`, {
+        method: "POST",
+        headers: {
+          apikey: supa.publishableKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ token_hash: tokenHash, type: otpType }),
+        cache: "no-store",
+      })
+    } catch {
+      return reply(
+        jsonResp({ detail: "Supabase Auth is unreachable right now." }, 503, cid, fullPath),
+        "verify_supabase_unreachable",
+      )
+    }
     const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
     if (!resp.ok) {
+      if (resp.status >= 500) {
+        return reply(
+          jsonResp({ detail: "Supabase Auth service is temporarily unavailable." }, 503, cid, fullPath),
+          `verify_upstream_${resp.status}`,
+        )
+      }
       const msg = String(
         supaJson.error_description ||
           supaJson.msg ||
@@ -661,17 +983,31 @@ async function dispatchRoute(
     if (!EMAIL_RE.test(email) || !password) {
       return reply(jsonResp({ detail: "Valid email and password are required." }, 400, cid, fullPath))
     }
-    const resp = await fetch(`${supa.url}/auth/v1/token?grant_type=password`, {
-      method: "POST",
-      headers: {
-        apikey: supa.publishableKey,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ email, password }),
-      cache: "no-store",
-    })
+    let resp: Response
+    try {
+      resp = await fetch(`${supa.url}/auth/v1/token?grant_type=password`, {
+        method: "POST",
+        headers: {
+          apikey: supa.publishableKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ email, password }),
+        cache: "no-store",
+      })
+    } catch {
+      return reply(
+        jsonResp({ detail: "Supabase Auth service unreachable." }, 503, cid, fullPath),
+        "login_supabase_unreachable",
+      )
+    }
     const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
     if (!resp.ok) {
+      if (resp.status >= 500) {
+        return reply(
+          jsonResp({ detail: "Supabase Auth service is temporarily unavailable." }, 503, cid, fullPath),
+          `login_upstream_${resp.status}`,
+        )
+      }
       const errCode = String(supaJson.error_code || "")
       const msg = String(supaJson.error_description || supaJson.msg || "Invalid credentials")
       if (errCode === "email_not_confirmed" || msg.toLowerCase().includes("confirm")) {
@@ -742,6 +1078,38 @@ async function dispatchRoute(
 
   if (method === "POST" && subPath === "/auth/refresh") {
     const refreshToken = req.cookies.get(REFRESH_COOKIE_NAME)?.value
+    if (refreshToken && isQuickEmailLoginEnabled()) {
+      const quickUser = verifyQuickEmailJwt(refreshToken, "quick_refresh")
+      if (quickUser) {
+        const nextAccess = signQuickEmailJwt(quickUser.username, "access")
+        const nextRefresh = signQuickEmailJwt(quickUser.username, "refresh")
+        state.actorSub = quickUser.sub
+        appendQuickEntry(quickAuditByUser, quickUser.sub, {
+          id: randomUUID(),
+          actor_user_id: quickUser.sub,
+          actor_id: quickUser.username.slice(0, 100),
+          action: "auth.token_refreshed",
+          resource_type: "user_profile",
+          resource_id: quickUser.sub,
+          details: { role: quickUser.role, provider: "quick_email" },
+          created_at: new Date().toISOString(),
+        })
+        const quickRes = jsonResp(
+          {
+            access_token: nextAccess,
+            token_type: "bearer",
+            expires_in: 14400,
+            auth_provider: "quick_email",
+            user: quickUser,
+          },
+          200,
+          cid,
+          fullPath,
+        )
+        setRefreshCookie(quickRes, req, nextRefresh)
+        return reply(quickRes)
+      }
+    }
     if (!supa.configured || !refreshToken) {
       const unauth = jsonResp(
         { detail: "Session expired. Please sign in again." },
@@ -752,15 +1120,29 @@ async function dispatchRoute(
       clearRefreshCookie(unauth, req)
       return reply(unauth, "refresh_missing_cookie")
     }
-    const resp = await fetch(`${supa.url}/auth/v1/token?grant_type=refresh_token`, {
-      method: "POST",
-      headers: {
-        apikey: supa.publishableKey,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ refresh_token: refreshToken }),
-      cache: "no-store",
-    })
+    let resp: Response
+    try {
+      resp = await fetch(`${supa.url}/auth/v1/token?grant_type=refresh_token`, {
+        method: "POST",
+        headers: {
+          apikey: supa.publishableKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+        cache: "no-store",
+      })
+    } catch {
+      return reply(
+        jsonResp({ detail: "Authentication service unreachable." }, 503, cid, fullPath),
+        "refresh_supabase_unreachable",
+      )
+    }
+    if (resp.status >= 500) {
+      return reply(
+        jsonResp({ detail: "Authentication service temporarily unavailable." }, 503, cid, fullPath),
+        `refresh_upstream_${resp.status}`,
+      )
+    }
     const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
     const token = typeof supaJson.access_token === "string" ? supaJson.access_token : ""
     const verifiedRaw = resp.ok && token ? await verifySupabaseJwt(token) : null
@@ -803,13 +1185,26 @@ async function dispatchRoute(
     const authOpt = await requireAuth(req)
     if (authOpt) {
       state.actorSub = authOpt.user.sub
-      await recordAuditEvent(authOpt.token, authOpt.user, {
-        action: "auth.logout",
-        resourceType: "user_profile",
-        resourceId: authOpt.user.sub,
-        details: { provider: authOpt.user.provider },
-        userAgent,
-      })
+      if (authOpt.user.provider === "quick_email") {
+        appendQuickEntry(quickAuditByUser, authOpt.user.sub, {
+          id: randomUUID(),
+          actor_user_id: authOpt.user.sub,
+          actor_id: authOpt.user.username.slice(0, 100),
+          action: "auth.logout",
+          resource_type: "user_profile",
+          resource_id: authOpt.user.sub,
+          details: { provider: "quick_email" },
+          created_at: new Date().toISOString(),
+        })
+      } else {
+        await recordAuditEvent(authOpt.token, authOpt.user, {
+          action: "auth.logout",
+          resourceType: "user_profile",
+          resourceId: authOpt.user.sub,
+          details: { provider: authOpt.user.provider },
+          userAgent,
+        })
+      }
     }
     const res = jsonResp({ logged_out: true }, 200, cid, fullPath)
     clearRefreshCookie(res, req)
@@ -874,17 +1269,31 @@ async function dispatchRoute(
         fullPath,
       )
     }
-    const resp = await fetch(`${supa.url}/auth/v1/user`, {
-      method: "PUT",
-      headers: {
-        apikey: supa.publishableKey,
-        Authorization: `Bearer ${token}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ password: nextPassword }),
-      cache: "no-store",
-    })
+    let resp: Response
+    try {
+      resp = await fetch(`${supa.url}/auth/v1/user`, {
+        method: "PUT",
+        headers: {
+          apikey: supa.publishableKey,
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ password: nextPassword }),
+        cache: "no-store",
+      })
+    } catch {
+      return reply(
+        jsonResp({ detail: "Supabase Auth is unreachable right now." }, 503, cid, fullPath),
+        "password_update_unreachable",
+      )
+    }
     if (!resp.ok) {
+      if (resp.status >= 500) {
+        return reply(
+          jsonResp({ detail: "Supabase Auth service is temporarily unavailable." }, 503, cid, fullPath),
+          `password_update_upstream_${resp.status}`,
+        )
+      }
       const supaJson = (await resp.json().catch(() => ({}))) as Record<string, unknown>
       const msg = String(
         supaJson.msg || supaJson.error_description || "Unable to update password.",
@@ -992,7 +1401,10 @@ async function dispatchRoute(
     if (mode) params.set("transport_mode", `eq.${mode.trim().toLowerCase()}`)
     if (pollutant) params.set("pollutant", `ilike.${pollutant.trim()}`)
 
-    const restResp = await querySupabaseRest(`emission_factors?${params.toString()}`, token)
+    const restResp =
+      user.provider === "quick_email"
+        ? null
+        : await querySupabaseRest(`emission_factors?${params.toString()}`, token)
     if (restResp && restResp.ok) {
       const rows = (await restResp.json()) as unknown[]
       if (Array.isArray(rows) && rows.length > 0) {
@@ -1009,7 +1421,7 @@ async function dispatchRoute(
     const period = req.nextUrl.searchParams.get("reporting_period")
     const limit = Math.min(200, Math.max(1, Number(req.nextUrl.searchParams.get("limit") || 100)))
     const offset = Math.max(0, Number(req.nextUrl.searchParams.get("offset") || 0))
-    const rows = await fetchUserRecords(token, mode, pollutant, period, limit, offset)
+    const rows = await fetchUserRecords(user, token, mode, pollutant, period, limit, offset)
     return jsonResp(rows, 200, cid, fullPath)
   }
 
@@ -1067,6 +1479,40 @@ async function dispatchRoute(
         actor: user.username,
       },
     }
+    if (user.provider === "quick_email") {
+      const nowIso = new Date().toISOString()
+      const savedQuick = {
+        id: randomUUID(),
+        ...rowPayload,
+        emission_factor_id: null,
+        calculation_timestamp: nowIso,
+        created_at: nowIso,
+      }
+      appendQuickEntry(quickRecordsByUser, user.sub, savedQuick)
+      appendQuickEntry(quickAuditByUser, user.sub, {
+        id: randomUUID(),
+        actor_user_id: user.sub,
+        actor_id: user.username.slice(0, 100),
+        action: "emission_record.create",
+        resource_type: "emission_record",
+        resource_id: String(savedQuick.id),
+        details: {
+          transport_mode: rowPayload.transport_mode,
+          pollutant: rowPayload.pollutant,
+          provenance_class: rowPayload.provenance_class,
+          source_dataset: rowPayload.source_dataset,
+        },
+        created_at: nowIso,
+      })
+      return reply(
+        jsonResp(
+          { record: savedQuick, boundary_notice: EMISSION_BOUNDARY_NOTICE },
+          201,
+          cid,
+          fullPath,
+        ),
+      )
+    }
     const ins = await querySupabaseRest("emission_records", token, {
       method: "POST",
       headers: { Prefer: "return=representation" },
@@ -1104,7 +1550,7 @@ async function dispatchRoute(
 
   if (method === "GET" && subPath === "/emissions/records/summary") {
     const mode = req.nextUrl.searchParams.get("mode")
-    const rows = await fetchUserRecords(token, mode, null, null, 500, 0)
+    const rows = await fetchUserRecords(user, token, mode, null, null, 500, 0)
     return jsonResp(summarizeRecords(rows), 200, cid, fullPath)
   }
 
@@ -1112,11 +1558,51 @@ async function dispatchRoute(
     if (!hasRole(user, "analyst")) {
       return jsonResp({ detail: "Insufficient permissions." }, 403, cid, fullPath)
     }
+    const sampleBatch = buildQuickShowcaseRecords(user.sub, user.username)
+    let persistedCount = 0
+    if (user.provider === "quick_email") {
+      const nowIso = new Date().toISOString()
+      for (const item of sampleBatch) {
+        appendQuickEntry(quickRecordsByUser, user.sub, {
+          ...item,
+          id: randomUUID(),
+          calculation_timestamp: nowIso,
+        })
+      }
+      persistedCount = sampleBatch.length
+    } else {
+      for (const item of sampleBatch.slice(0, 3)) {
+        const ins = await querySupabaseRest("emission_records", token, {
+          method: "POST",
+          headers: { Prefer: "return=minimal" },
+          body: JSON.stringify({
+            owner_user_id: user.sub,
+            transport_mode: item.transport_mode,
+            vehicle_category: item.vehicle_category,
+            fuel_category: item.fuel_category,
+            distance_km: item.distance_km,
+            pollutant: item.pollutant,
+            emission_value: item.emission_value,
+            emission_unit: item.emission_unit,
+            provenance_class: item.provenance_class,
+            methodology_version: item.methodology_version,
+            emission_factor_version: item.emission_factor_version,
+            reporting_period: item.reporting_period,
+            source_dataset: "synthetic",
+            quality_validation_status: "validated",
+            notes: item.notes,
+            metadata: item.metadata,
+          }),
+        })
+        if (ins && ins.ok) persistedCount += 1
+      }
+    }
     return jsonResp(
       {
         generated: true,
-        record_count: 15,
-        breakdown: { road: 5, aviation: 5, maritime: 5 },
+        record_count: sampleBatch.length,
+        persisted_count: persistedCount,
+        breakdown: { road: 6, aviation: 3, maritime: 3 },
         boundary_notice:
           "All data is SYNTHETIC — simulated for prototype demonstration. No live government database access.",
       },
@@ -1147,10 +1633,13 @@ async function dispatchRoute(
 
   if (method === "GET" && subPath === "/alerts/rules") {
     const mode = req.nextUrl.searchParams.get("mode")?.trim().toLowerCase()
-    const restResp = await querySupabaseRest(
-      `alert_rules?select=*&is_active=eq.true${mode ? `&transport_mode=eq.${encodeURIComponent(mode)}` : ""}`,
-      token,
-    )
+    const restResp =
+      user.provider === "quick_email"
+        ? null
+        : await querySupabaseRest(
+            `alert_rules?select=*&is_active=eq.true${mode ? `&transport_mode=eq.${encodeURIComponent(mode)}` : ""}`,
+            token,
+          )
     if (restResp && restResp.ok) {
       const dbRules = (await restResp.json()) as unknown[]
       if (Array.isArray(dbRules) && dbRules.length > 0) {
@@ -1172,10 +1661,13 @@ async function dispatchRoute(
     const pollutant = String(body.pollutant || "").trim()
     const observed = Number(body.observed_value)
     const unit = String(body.unit || "g").trim()
-    const dbResp = await querySupabaseRest(
-      `alert_rules?select=*&is_active=eq.true${mode ? `&transport_mode=eq.${encodeURIComponent(mode)}` : ""}`,
-      token,
-    )
+    const dbResp =
+      user.provider === "quick_email"
+        ? null
+        : await querySupabaseRest(
+            `alert_rules?select=*&is_active=eq.true${mode ? `&transport_mode=eq.${encodeURIComponent(mode)}` : ""}`,
+            token,
+          )
     const dbRules =
       dbResp && dbResp.ok
         ? ((await dbResp.json().catch(() => [])) as Array<Record<string, unknown>>)
@@ -1217,6 +1709,20 @@ async function dispatchRoute(
       }))
 
     for (const ev of triggered) {
+      if (user.provider === "quick_email") {
+        appendQuickEntry(quickAlertsByUser, user.sub, ev)
+        appendQuickEntry(quickAuditByUser, user.sub, {
+          id: randomUUID(),
+          actor_user_id: user.sub,
+          actor_id: user.username.slice(0, 100),
+          action: "alert_event.triggered",
+          resource_type: "alert_rule",
+          resource_id: ev.rule_code,
+          details: { observed_value: observed, unit },
+          created_at: ev.created_at,
+        })
+        continue
+      }
       await querySupabaseRest("alert_events", token, {
         method: "POST",
         headers: { Prefer: "return=minimal" },
@@ -1258,6 +1764,11 @@ async function dispatchRoute(
   }
 
   if (method === "GET" && subPath === "/alerts/events") {
+    if (user.provider === "quick_email") {
+      const custom = quickAlertsByUser.get(user.sub) || []
+      const baseline = buildQuickShowcaseAlerts(user.username)
+      return jsonResp([...custom, ...baseline], 200, cid, fullPath)
+    }
     const resp = await querySupabaseRest(
       "alert_events?select=*&order=created_at.desc&limit=50",
       token,
@@ -1268,7 +1779,7 @@ async function dispatchRoute(
 
   if (method === "GET" && subPath === "/reports/summary") {
     const mode = req.nextUrl.searchParams.get("mode")
-    const rows = await fetchUserRecords(token, mode, null, null, 500, 0)
+    const rows = await fetchUserRecords(user, token, mode, null, null, 500, 0)
     return jsonResp(
       {
         report_title: "NTEIS Transportation Environmental Intelligence Evidence Report",
@@ -1289,14 +1800,27 @@ async function dispatchRoute(
   if (method === "GET" && subPath === "/reports/export") {
     const format = req.nextUrl.searchParams.get("format") || "csv"
     const mode = req.nextUrl.searchParams.get("mode")
-    const rows = await fetchUserRecords(token, mode, null, null, 500, 0)
-    await recordAuditEvent(token, user, {
-      action: "report.exported",
-      resourceType: "report",
-      resourceId: format,
-      details: { format, mode: mode || "all", row_count: rows.length },
-      userAgent,
-    })
+    const rows = await fetchUserRecords(user, token, mode, null, null, 500, 0)
+    if (user.provider === "quick_email") {
+      appendQuickEntry(quickAuditByUser, user.sub, {
+        id: randomUUID(),
+        actor_user_id: user.sub,
+        actor_id: user.username.slice(0, 100),
+        action: "report.exported",
+        resource_type: "report",
+        resource_id: format,
+        details: { format, mode: mode || "all", row_count: rows.length },
+        created_at: new Date().toISOString(),
+      })
+    } else {
+      await recordAuditEvent(token, user, {
+        action: "report.exported",
+        resourceType: "report",
+        resourceId: format,
+        details: { format, mode: mode || "all", row_count: rows.length },
+        userAgent,
+      })
+    }
     if (format === "json") {
       return jsonResp(
         {
@@ -1372,6 +1896,12 @@ async function dispatchRoute(
   if (method === "GET" && subPath === "/audit/my-logs") {
     const limit = Math.min(200, Math.max(1, Number(req.nextUrl.searchParams.get("limit") || 50)))
     const offset = Math.max(0, Number(req.nextUrl.searchParams.get("offset") || 0))
+    if (user.provider === "quick_email") {
+      const custom = quickAuditByUser.get(user.sub) || []
+      const baseline = buildQuickShowcaseAuditLogs(user.sub, user.username)
+      const rows = [...custom, ...baseline].slice(offset, offset + limit)
+      return reply(jsonResp(rows, 200, cid, fullPath))
+    }
     const params = new URLSearchParams({
       select: "id,actor_user_id,actor_id,action,resource_type,resource_id,details,created_at",
       actor_user_id: `eq.${user.sub}`,
@@ -1404,10 +1934,13 @@ async function dispatchRoute(
 
   if (method === "GET" && subPath === "/geospatial/india/anchors") {
     const mode = (req.nextUrl.searchParams.get("mode") || "all").trim().toLowerCase()
-    const restResp = await querySupabaseRest(
-      `spatial_corridor_anchors?select=anchor_code,state_name,region,transport_mode,latitude,longitude,intensity_kt,provenance_class,synthetic${mode !== "all" ? `&transport_mode=eq.${encodeURIComponent(mode)}` : ""}&order=anchor_code.asc&limit=200`,
-      token,
-    )
+    const restResp =
+      user.provider === "quick_email"
+        ? null
+        : await querySupabaseRest(
+            `spatial_corridor_anchors?select=anchor_code,state_name,region,transport_mode,latitude,longitude,intensity_kt,provenance_class,synthetic${mode !== "all" ? `&transport_mode=eq.${encodeURIComponent(mode)}` : ""}&order=anchor_code.asc&limit=200`,
+            token,
+          )
     if (restResp && restResp.ok) {
       const anchors = (await restResp.json()) as unknown[]
       if (Array.isArray(anchors) && anchors.length > 0) {
@@ -1454,11 +1987,36 @@ async function dispatchRoute(
     return jsonResp(detail, 200, cid, fullPath)
   }
 
+  if (method === "GET" && subPath === "/stata/files") {
+    return jsonResp([DEMO_STATA_FILENAME], 200, cid, fullPath)
+  }
+
+  if (method === "GET" && subPath.startsWith("/stata/files/") && subPath.endsWith("/info")) {
+    const filename = decodeURIComponent(
+      subPath.slice("/stata/files/".length, -"/info".length),
+    )
+    if (filename !== DEMO_STATA_FILENAME) {
+      return jsonResp({ detail: `Stata file not found: ${filename}` }, 404, cid, fullPath)
+    }
+    return jsonResp(getDemoStataInfo(), 200, cid, fullPath)
+  }
+
+  if (method === "GET" && subPath.startsWith("/stata/files/") && subPath.endsWith("/preview")) {
+    const filename = decodeURIComponent(
+      subPath.slice("/stata/files/".length, -"/preview".length),
+    )
+    if (filename !== DEMO_STATA_FILENAME) {
+      return jsonResp({ detail: `Stata file not found: ${filename}` }, 404, cid, fullPath)
+    }
+    const limit = Math.min(100, Math.max(1, Number(req.nextUrl.searchParams.get("limit") || 10)))
+    return jsonResp(getDemoStataPreview(limit), 200, cid, fullPath)
+  }
+
   if (subPath.startsWith("/stata/")) {
     return jsonResp(
       {
         detail:
-          "Stata .dta binary parsing requires attaching the Python FastAPI backend (BACKEND_INTERNAL_URL).",
+          "Stata .dta binary uploads require attaching the Python FastAPI backend (BACKEND_INTERNAL_URL).",
       },
       501,
       cid,

@@ -20,7 +20,9 @@ from app.core.config import settings
 from app.core.security import (
     ALLOWED_APP_ROLES,
     create_access_token,
+    create_quick_refresh_token,
     decode_external_token,
+    decode_quick_refresh_token,
     decode_token,
     get_password_hash,
     parse_uuid_or_none,
@@ -31,10 +33,12 @@ from app.core.security import (
 from app.db.bootstrap import PROTO_ADMIN_ID, PROTO_ANALYST_ID, ensure_sqlite_tables
 from app.db.session import get_db
 from app.models.emission import AuditLog, LocalAuthUser, UserProfile
+from app.services.synthetic_data import seed_user_showcase_data
 from app.schemas.emission import (
     AuthProvidersResponse,
     PasswordRecoverRequest,
     PasswordUpdateRequest,
+    QuickEmailLoginRequest,
     ResendConfirmationRequest,
     SignupRequest,
     SignupResponse,
@@ -117,6 +121,14 @@ def _supabase_ready() -> bool:
     )
 
 
+def _quick_email_enabled() -> bool:
+    return bool(
+        settings.QUICK_EMAIL_LOGIN
+        and settings.PROTOTYPE_MODE
+        and not settings.is_production
+    )
+
+
 def _validate_password_strength(password: str) -> None:
     has_lower = any(c.islower() for c in password)
     has_upper = any(c.isupper() for c in password)
@@ -170,6 +182,39 @@ def _upsert_user_profile(
         logger.warning(
             "UserProfile DB sync skipped: %s", redact_sensitive_text(str(exc))
         )
+
+
+def _resolve_profile_claims(db: Session, verified: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge active UserProfile DB username/role claims and reject deactivated accounts."""
+    sub_uuid = parse_uuid_or_none(verified.get("sub"))
+    if sub_uuid is None:
+        return verified
+    try:
+        profile = db.query(UserProfile).filter(UserProfile.id == sub_uuid).first()
+    except Exception:
+        return verified
+    if profile is None:
+        return verified
+    if profile.is_active is False:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account is inactive.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    db_role = str(profile.role or "").strip().lower()
+    base_role = str(verified.get("role") or "viewer").strip().lower()
+    resolved_role = (
+        db_role
+        if base_role == "viewer" and db_role in ALLOWED_APP_ROLES
+        else base_role
+    )
+    uname = str(profile.username or "").strip()
+    resolved_username = uname if uname else str(verified.get("username") or "")
+    return {
+        **verified,
+        "username": resolved_username,
+        "role": resolved_role,
+    }
 
 
 def _find_local_db_user(db: Session, identifier: str) -> Optional[LocalAuthUser]:
@@ -286,6 +331,11 @@ def _authenticate_with_supabase(
     is_json = resp.headers.get("content-type", "").startswith("application/json")
     body = resp.json() if is_json else {}
     if resp.status_code != 200:
+        if resp.status_code >= 500:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Supabase Auth service is temporarily unavailable.",
+            )
         err_code = str(body.get("error_code") or "")
         msg = str(body.get("error_description") or body.get("msg") or "Invalid credentials")
         if err_code == "email_not_confirmed" or "confirm" in msg.lower():
@@ -331,13 +381,14 @@ def _authenticate_with_supabase(
             role=verified["role"],
             auth_provider="supabase",
         )
+    resolved_user = _resolve_profile_claims(db, verified)
     _record_auth_audit(
         db,
         action="auth.supabase_login",
         actor_user_id=sub_uuid,
-        actor_id=verified["username"],
-        resource_id=str(verified.get("sub")),
-        details={"role": verified["role"], "provider": verified.get("provider")},
+        actor_id=resolved_user["username"],
+        resource_id=str(resolved_user.get("sub")),
+        details={"role": resolved_user["role"], "provider": resolved_user.get("provider")},
         client_ip=client_ip,
     )
     if response is not None and request is not None:
@@ -348,7 +399,7 @@ def _authenticate_with_supabase(
         "token_type": "bearer",
         "expires_in": body.get("expires_in"),
         "auth_provider": "supabase",
-        "user": verified,
+        "user": resolved_user,
     }
 
 
@@ -378,12 +429,19 @@ def get_current_user(token: str = Depends(oauth2_scheme)):
                         "provider": "prototype",
                     }
             if parse_uuid_or_none(sub_val) is not None and role_claim in ALLOWED_APP_ROLES:
+                tok_provider = str(payload.get("provider") or "local_db")
+                if tok_provider == "quick_email" and not _quick_email_enabled():
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Quick email login has been disabled.",
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
                 return {
                     "id": sub_val,
                     "sub": sub_val,
                     "username": str(uname_claim or sub_val),
                     "role": role_claim,
-                    "provider": "local_db",
+                    "provider": tok_provider,
                 }
 
     external = decode_external_token(token)
@@ -452,9 +510,132 @@ async def get_auth_providers():
         "supabase_configured": _supabase_ready(),
         "supabase_url": settings.SUPABASE_URL.rstrip("/") if settings.SUPABASE_URL else None,
         "local_signup_enabled": proto_active,
+        "quick_email_login": _quick_email_enabled(),
         "password_policy": {
             "min_length": 12,
             "requires_upper_lower_digit": True,
+        },
+    }
+
+
+@router.post("/auth/quick-email", tags=["auth"])
+def quick_email_login(
+    payload: QuickEmailLoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    """Temporary prototype login allowing any valid email address without verification."""
+    client_ip = request.client.host if request.client else "unknown"
+    _check_auth_rate_limit(client_ip)
+
+    if not _quick_email_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Quick email login is disabled.",
+        )
+
+    email = payload.email.strip().lower()
+    if not _EMAIL_RE.match(email):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Valid email address is required.",
+        )
+
+    ensure_sqlite_tables()
+    deterministic_id = uuid.uuid5(uuid.NAMESPACE_DNS, f"nteis-quick-email:{email}")
+    existing_profile = None
+    try:
+        existing_profile = (
+            db.query(UserProfile)
+            .filter(func.lower(UserProfile.email) == email)
+            .first()
+        )
+    except Exception:
+        existing_profile = None
+
+    if existing_profile is not None and existing_profile.is_active is False:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account is inactive.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    resolved_uid: uuid.UUID = (
+        parse_uuid_or_none(existing_profile.id) if existing_profile is not None else None
+    ) or deterministic_id
+    existing_role = (
+        str(existing_profile.role or "").strip().lower()
+        if existing_profile is not None
+        else ""
+    )
+    resolved_role = (
+        existing_role
+        if existing_role in ALLOWED_APP_ROLES and existing_role != "viewer"
+        else "analyst"
+    )
+    resolved_username = (
+        str(existing_profile.username).strip()
+        if existing_profile is not None and existing_profile.username
+        else email
+    )
+
+    if existing_profile is None:
+        _upsert_user_profile(
+            db,
+            user_id=deterministic_id,
+            email=email,
+            username=None,
+            full_name=None,
+            role=resolved_role,
+            auth_provider="quick_email",
+        )
+
+    ttl_minutes = max(settings.ACCESS_TOKEN_EXPIRE_MINUTES, 240)
+    access_token = create_access_token(
+        subject=str(resolved_uid),
+        expires_delta=timedelta(minutes=ttl_minutes),
+        role=resolved_role,
+        username=resolved_username,
+        provider="quick_email",
+    )
+    refresh_token = create_quick_refresh_token(
+        subject=str(resolved_uid),
+        role=resolved_role,
+        username=resolved_username,
+    )
+    _set_refresh_cookie(response, request, refresh_token)
+    _record_auth_audit(
+        db,
+        action="auth.quick_email_login",
+        actor_user_id=resolved_uid,
+        actor_id=resolved_username,
+        resource_id=str(resolved_uid),
+        details={"role": resolved_role, "provider": "quick_email"},
+        client_ip=client_ip,
+    )
+    try:
+        seed_user_showcase_data(
+            db, resolved_uid, resolved_username, only_if_empty=True
+        )
+    except Exception as exc:
+        db.rollback()
+        logger.warning(
+            "Quick-email showcase seeding skipped: %s",
+            redact_sensitive_text(str(exc)),
+        )
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "expires_in": ttl_minutes * 60,
+        "auth_provider": "quick_email",
+        "user": {
+            "id": str(resolved_uid),
+            "sub": str(resolved_uid),
+            "username": resolved_username,
+            "email": email,
+            "role": resolved_role,
+            "provider": "quick_email",
         },
     }
 
@@ -468,6 +649,7 @@ async def get_auth_providers():
 def signup(
     payload: SignupRequest,
     request: Request,
+    response: Response,
     db: Session = Depends(get_db),
 ):
     """Register a user via Supabase Auth (with JWKS sync) or local SQLite/PG prototype DB."""
@@ -596,6 +778,8 @@ def signup(
                     )
                 )
             )
+            if access_token:
+                _set_refresh_cookie(response, request, body.get("refresh_token"))
             return {
                 "access_token": access_token,
                 "token_type": "bearer",
@@ -710,7 +894,7 @@ def signup(
 
 
 @router.post("/auth/resend", tags=["auth"])
-async def resend_confirmation(payload: ResendConfirmationRequest, request: Request):
+def resend_confirmation(payload: ResendConfirmationRequest, request: Request):
     """Resend Supabase signup verification email without exposing account state."""
     client_ip = request.client.host if request.client else "unknown"
     _check_auth_rate_limit(client_ip)
@@ -773,7 +957,7 @@ async def resend_confirmation(payload: ResendConfirmationRequest, request: Reque
 
 
 @router.post("/auth/recover", tags=["auth"])
-async def recover_password(payload: PasswordRecoverRequest, request: Request):
+def recover_password(payload: PasswordRecoverRequest, request: Request):
     """Trigger a Supabase password recovery email."""
     client_ip = request.client.host if request.client else "unknown"
     _check_auth_rate_limit(client_ip)
@@ -801,6 +985,11 @@ async def recover_password(payload: PasswordRecoverRequest, request: Request):
             timeout=8.0,
         )
         if resp.status_code not in {200, 201, 204}:
+            if resp.status_code >= 500:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Supabase Auth service is temporarily unavailable.",
+                )
             body = (
                 resp.json()
                 if resp.headers.get("content-type", "").startswith("application/json")
@@ -813,7 +1002,11 @@ async def recover_password(payload: PasswordRecoverRequest, request: Request):
                 or body.get("message")
                 or "Unable to send recovery email."
             )
-            if resp.status_code == 429 or "rate_limit" in err_code or "rate" in detail.lower():
+            if (
+                resp.status_code == 429
+                or "rate_limit" in err_code
+                or "rate" in detail.lower()
+            ):
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail=(
@@ -835,7 +1028,7 @@ async def recover_password(payload: PasswordRecoverRequest, request: Request):
 
 
 @router.post("/auth/verify", tags=["auth"])
-async def verify_otp_token(
+def verify_otp_token(
     payload: VerifyOtpRequest,
     request: Request,
     response: Response,
@@ -869,6 +1062,11 @@ async def verify_otp_token(
             else {}
         )
         if resp.status_code not in {200, 201}:
+            if resp.status_code >= 500:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Supabase Auth service is temporarily unavailable.",
+                )
             detail = str(
                 body.get("error_description")
                 or body.get("msg")
@@ -908,13 +1106,14 @@ async def verify_otp_token(
                 role=verified["role"],
                 auth_provider="supabase",
             )
+        resolved = _resolve_profile_claims(db, verified)
         _record_auth_audit(
             db,
             action="auth.supabase_verify",
             actor_user_id=supa_id,
-            actor_id=verified["username"],
-            resource_id=str(verified.get("sub")),
-            details={"type": otp_type, "role": verified["role"]},
+            actor_id=resolved["username"],
+            resource_id=str(resolved.get("sub")),
+            details={"type": otp_type, "role": resolved["role"]},
             client_ip=client_ip,
         )
         _set_refresh_cookie(response, request, body.get("refresh_token"))
@@ -924,7 +1123,7 @@ async def verify_otp_token(
             "expires_in": body.get("expires_in"),
             "auth_provider": "supabase",
             "type": otp_type,
-            "user": verified,
+            "user": resolved,
         }
     except httpx.RequestError as exc:
         logger.warning("Supabase verify error: %s", redact_sensitive_text(str(exc)))
@@ -935,7 +1134,7 @@ async def verify_otp_token(
 
 
 @router.post("/auth/update-password", tags=["auth"])
-async def update_password(
+def update_password(
     payload: PasswordUpdateRequest,
     request: Request,
     token: str = Depends(oauth2_scheme),
@@ -1009,7 +1208,7 @@ async def update_password(
 
 
 @router.post("/auth/supabase/login", tags=["auth"])
-async def supabase_login(
+def supabase_login(
     payload: SupabaseLoginRequest,
     request: Request,
     response: Response,
@@ -1024,15 +1223,58 @@ async def supabase_login(
 
 
 @router.post("/auth/refresh", tags=["auth"])
-async def refresh_session(
+def refresh_session(
     request: Request,
     response: Response,
     db: Session = Depends(get_db),
 ):
-    """Refresh an active Supabase session using the HttpOnly refresh cookie."""
+    """Refresh an active Supabase or quick-email session using the HttpOnly cookie."""
     client_ip = request.client.host if request.client else "unknown"
     _check_auth_rate_limit(client_ip)
     refresh_token = request.cookies.get("nteis_refresh")
+    if refresh_token and _quick_email_enabled():
+        quick_claims = decode_quick_refresh_token(refresh_token)
+        if quick_claims is not None:
+            resolved_quick = _resolve_profile_claims(
+                db,
+                {
+                    "id": str(quick_claims.get("sub") or ""),
+                    "sub": str(quick_claims.get("sub") or ""),
+                    "username": str(quick_claims.get("username") or ""),
+                    "role": str(quick_claims.get("role") or "analyst"),
+                    "provider": "quick_email",
+                },
+            )
+            ttl_minutes = max(settings.ACCESS_TOKEN_EXPIRE_MINUTES, 240)
+            new_access = create_access_token(
+                subject=str(resolved_quick["sub"]),
+                expires_delta=timedelta(minutes=ttl_minutes),
+                role=str(resolved_quick["role"]),
+                username=str(resolved_quick["username"]),
+                provider="quick_email",
+            )
+            new_refresh = create_quick_refresh_token(
+                subject=str(resolved_quick["sub"]),
+                role=str(resolved_quick["role"]),
+                username=str(resolved_quick["username"]),
+            )
+            _set_refresh_cookie(response, request, new_refresh)
+            _record_auth_audit(
+                db,
+                action="auth.token_refreshed",
+                actor_user_id=parse_uuid_or_none(resolved_quick.get("sub")),
+                actor_id=str(resolved_quick["username"]),
+                resource_id=str(resolved_quick.get("sub")),
+                details={"role": resolved_quick["role"], "provider": "quick_email"},
+                client_ip=client_ip,
+            )
+            return {
+                "access_token": new_access,
+                "token_type": "bearer",
+                "expires_in": ttl_minutes * 60,
+                "auth_provider": "quick_email",
+                "user": resolved_quick,
+            }
     if not refresh_token or not _supabase_ready():
         _clear_refresh_cookie(response, request)
         raise HTTPException(
@@ -1056,6 +1298,12 @@ async def refresh_session(
             detail="Authentication service unreachable.",
         )
 
+    if resp.status_code >= 500:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication service temporarily unavailable.",
+        )
+
     is_json = resp.headers.get("content-type", "").startswith("application/json")
     body = resp.json() if is_json else {}
     if resp.status_code != 200 or not body.get("access_token"):
@@ -1073,14 +1321,15 @@ async def refresh_session(
             detail="Failed to verify refreshed token.",
         )
 
+    resolved = _resolve_profile_claims(db, verified)
     _set_refresh_cookie(response, request, body.get("refresh_token"))
     _record_auth_audit(
         db,
         action="auth.token_refreshed",
-        actor_user_id=parse_uuid_or_none(verified.get("sub")),
-        actor_id=verified["username"],
-        resource_id=str(verified.get("sub")),
-        details={"role": verified["role"]},
+        actor_user_id=parse_uuid_or_none(resolved.get("sub")),
+        actor_id=resolved["username"],
+        resource_id=str(resolved.get("sub")),
+        details={"role": resolved["role"]},
         client_ip=client_ip,
     )
     return {
@@ -1088,12 +1337,12 @@ async def refresh_session(
         "token_type": "bearer",
         "expires_in": body.get("expires_in"),
         "auth_provider": "supabase",
-        "user": verified,
+        "user": resolved,
     }
 
 
 @router.post("/auth/logout", tags=["auth"])
-async def logout_session(
+def logout_session(
     request: Request,
     response: Response,
     db: Session = Depends(get_db),
@@ -1118,7 +1367,7 @@ async def logout_session(
 
 
 @router.post("/auth/token", response_model=Token, tags=["auth"])
-async def login(
+def login(
     request: Request,
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
@@ -1174,11 +1423,16 @@ async def login(
 
 
 @router.get("/auth/me", tags=["auth"])
-async def get_me(current_user=Depends(get_current_user)):
+def get_me(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    resolved = (
+        _resolve_profile_claims(db, current_user)
+        if current_user.get("provider") != "prototype"
+        else current_user
+    )
     return {
-        "id": current_user.get("id") or current_user.get("sub"),
-        "username": current_user["username"],
-        "role": current_user["role"],
-        "provider": current_user.get("provider", "prototype"),
+        "id": resolved.get("id") or resolved.get("sub"),
+        "username": resolved["username"],
+        "role": resolved["role"],
+        "provider": resolved.get("provider", "prototype"),
         "prototype_mode": settings.PROTOTYPE_MODE,
     }

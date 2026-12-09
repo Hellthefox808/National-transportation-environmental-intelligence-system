@@ -1,11 +1,11 @@
-import { webcrypto } from "node:crypto"
+import { createHash, createHmac, timingSafeEqual, webcrypto } from "node:crypto"
 
 export interface VerifiedUser {
   id: string
   sub: string
   username: string
   role: "viewer" | "analyst" | "auditor" | "administrator"
-  provider: "supabase_jwks"
+  provider: "supabase_jwks" | "quick_email"
 }
 
 const URI_CREDENTIAL_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^:\s/@]+:)([^@\s/]+)(@)/g
@@ -22,6 +22,123 @@ export function redactSensitiveText(value: string): string {
 
 const ALLOWED_ROLES = new Set(["viewer", "analyst", "auditor", "administrator"])
 const JWKS_TTL_MS = 300_000
+const QUICK_JWT_ISS = "nteis-quick"
+const QUICK_JWT_AUD = "nteis-quick"
+const QUICK_ACCESS_TTL_SEC = 4 * 60 * 60
+const QUICK_REFRESH_TTL_SEC = 7 * 24 * 60 * 60
+
+export function isQuickEmailLoginEnabled(): boolean {
+  const raw = (
+    process.env.QUICK_EMAIL_LOGIN ??
+    process.env.NEXT_PUBLIC_QUICK_EMAIL_LOGIN ??
+    "true"
+  )
+    .trim()
+    .toLowerCase()
+  return raw !== "false" && raw !== "0" && raw !== "off" && raw !== "no"
+}
+
+function getQuickEmailSigningSecret(): string {
+  const explicit = (
+    process.env.NTEIS_QUICK_AUTH_SECRET ||
+    process.env.AUTH_SESSION_SECRET ||
+    ""
+  ).trim()
+  if (explicit) return explicit
+  const cfg = getSupabaseConfig()
+  const seed = `${process.env.VERCEL_PROJECT_ID || "local"}:${cfg.url || "nteis"}:${cfg.publishableKey || "proto"}:nteis-quick-v1`
+  return createHash("sha256").update(seed).digest("hex")
+}
+
+export function deterministicQuickUserId(email: string): string {
+  const hex = createHash("sha256")
+    .update(`nteis-quick-email:${email.trim().toLowerCase()}`)
+    .digest("hex")
+  const part3 = `4${hex.slice(13, 16)}`
+  const variantNibble = ((parseInt(hex[16], 16) & 0x3) | 0x8).toString(16)
+  const part4 = `${variantNibble}${hex.slice(17, 20)}`
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${part3}-${part4}-${hex.slice(20, 32)}`
+}
+
+function encodeBase64UrlJson(value: Record<string, unknown>): string {
+  return Buffer.from(JSON.stringify(value), "utf8").toString("base64url")
+}
+
+export function signQuickEmailJwt(
+  email: string,
+  kind: "access" | "refresh" = "access",
+): string {
+  const cleanEmail = email.trim().toLowerCase()
+  const sub = deterministicQuickUserId(cleanEmail)
+  const now = Math.floor(Date.now() / 1000)
+  const ttl = kind === "access" ? QUICK_ACCESS_TTL_SEC : QUICK_REFRESH_TTL_SEC
+  const headerB64 = encodeBase64UrlJson({ alg: "HS256", typ: "JWT" })
+  const payloadB64 = encodeBase64UrlJson({
+    iss: QUICK_JWT_ISS,
+    aud: QUICK_JWT_AUD,
+    typ: kind === "access" ? "quick_email" : "quick_refresh",
+    provider: "quick_email",
+    sub,
+    email: cleanEmail,
+    username: cleanEmail,
+    role: "analyst",
+    iat: now,
+    exp: now + ttl,
+  })
+  const signingInput = `${headerB64}.${payloadB64}`
+  const sigB64 = createHmac("sha256", getQuickEmailSigningSecret())
+    .update(signingInput)
+    .digest("base64url")
+  return `${signingInput}.${sigB64}`
+}
+
+export function verifyQuickEmailJwt(
+  token: string,
+  expectedTyp: "quick_email" | "quick_refresh" = "quick_email",
+): VerifiedUser | null {
+  if (!isQuickEmailLoginEnabled()) return null
+  const parts = token.split(".")
+  if (parts.length !== 3) return null
+
+  const header = decodeJsonSegment<{ alg?: string }>(parts[0])
+  const payload = decodeJsonSegment<Record<string, unknown>>(parts[1])
+  if (!header || !payload) return null
+  if (String(header.alg || "").toUpperCase() !== "HS256") return null
+  if (payload.iss !== QUICK_JWT_ISS || payload.aud !== QUICK_JWT_AUD) return null
+  if (payload.typ !== expectedTyp) return null
+
+  const exp = Number(payload.exp || 0)
+  if (!Number.isFinite(exp) || Date.now() >= exp * 1000) return null
+
+  const sub = String(payload.sub || "").trim()
+  if (!sub) return null
+
+  const signingInput = `${parts[0]}.${parts[1]}`
+  const expectedSig = createHmac("sha256", getQuickEmailSigningSecret())
+    .update(signingInput)
+    .digest()
+  let actualSig: Uint8Array
+  try {
+    actualSig = decodeBase64Url(parts[2])
+  } catch {
+    return null
+  }
+  if (actualSig.length !== expectedSig.length) return null
+  if (!timingSafeEqual(Buffer.from(actualSig), expectedSig)) return null
+
+  const roleCandidate = String(payload.role || "analyst").trim().toLowerCase()
+  const role: VerifiedUser["role"] = ALLOWED_ROLES.has(roleCandidate)
+    ? (roleCandidate as VerifiedUser["role"])
+    : "analyst"
+
+  return {
+    id: sub,
+    sub,
+    username: String(payload.email || payload.username || sub),
+    role,
+    provider: "quick_email",
+  }
+}
 
 interface CachedJwks {
   fetchedAt: number

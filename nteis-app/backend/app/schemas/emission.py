@@ -208,10 +208,15 @@ class SupabaseLoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
+class QuickEmailLoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+
+
 class SignupResponse(BaseModel):
     access_token: Optional[str] = None
     token_type: str = "bearer"
     requires_email_confirmation: bool = False
+    already_registered: bool = False
     auth_provider: str
     user: Dict[str, Any]
     message: str
@@ -222,6 +227,7 @@ class AuthProvidersResponse(BaseModel):
     supabase_configured: bool
     supabase_url: Optional[str] = None
     local_signup_enabled: bool
+    quick_email_login: bool = False
     password_policy: Dict[str, Any]
 
 

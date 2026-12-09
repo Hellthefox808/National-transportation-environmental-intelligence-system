@@ -12,6 +12,7 @@ import {
   healthCheck,
   login,
   loginSupabase,
+  loginWithQuickEmail,
   recoverPassword,
   resendConfirmation,
   signupAccount,
@@ -30,6 +31,12 @@ export default function LoginPage() {
   )
   const [providers, setProviders] = useState<AuthProvidersStatus | null>(null)
   const [prototypeAuthEnabled, setPrototypeAuthEnabled] = useState<boolean | null>(null)
+  const [quickEmailEnabled, setQuickEmailEnabled] = useState<boolean>(
+    process.env.NEXT_PUBLIC_QUICK_EMAIL_LOGIN !== "false",
+  )
+  const [usePasswordMode, setUsePasswordMode] = useState<boolean>(
+    process.env.NEXT_PUBLIC_QUICK_EMAIL_LOGIN === "false",
+  )
 
   const [identifier, setIdentifier] = useState("")
   const [password, setPassword] = useState("")
@@ -89,6 +96,11 @@ export default function LoginPage() {
       if (provRes.status === "fulfilled") {
         setProviders(provRes.value)
         setPrototypeAuthEnabled(provRes.value.prototype_mode)
+        const quickAllowed = Boolean(provRes.value.quick_email_login)
+        setQuickEmailEnabled(quickAllowed)
+        if (!quickAllowed) {
+          setUsePasswordMode(true)
+        }
         if (provRes.value.supabase_configured && !provRes.value.local_signup_enabled) {
           setChannel("supabase")
         } else if (!provRes.value.supabase_configured && provRes.value.prototype_mode) {
@@ -148,11 +160,82 @@ export default function LoginPage() {
   }, [motionMode])
 
   const extractDetail = (err: unknown, fallback: string): string => {
-    const respDetail = (
-      err as { response?: { data?: { detail?: unknown } } }
-    )?.response?.data?.detail
+    const axiosErr = err as {
+      response?: { status?: number; data?: { detail?: unknown } }
+      message?: string
+    }
+    const respDetail = axiosErr?.response?.data?.detail
     if (typeof respDetail === "string" && respDetail.trim()) return respDetail
+    if (Array.isArray(respDetail) && respDetail.length > 0) {
+      const firstMsg = (respDetail[0] as { msg?: unknown })?.msg
+      if (typeof firstMsg === "string" && firstMsg.trim()) return firstMsg
+    }
+    const status = axiosErr?.response?.status
+    if (typeof status === "number" && status >= 500) {
+      return "Authentication service unavailable right now. Ensure the local backend or Supabase Auth is reachable and try again."
+    }
+    if (axiosErr?.message && !axiosErr.response) {
+      return "Unable to reach the authentication server. Check that the dev server is running and try again."
+    }
     return fallback
+  }
+
+  const handleQuickEmailSignIn = async (e?: React.FormEvent, overrideEmail?: string) => {
+    if (e) e.preventDefault()
+    if (submitLockRef.current) return
+    const cleanEmail = (overrideEmail ?? identifier).trim().toLowerCase()
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setFieldError("email")
+      setError("Please enter a valid email address.")
+      return
+    }
+    submitLockRef.current = true
+    setError("")
+    setFieldError(null)
+    setInfoNotice("")
+    setPendingConfirmEmail("")
+    setIsLoading(true)
+    beginProcessing()
+
+    try {
+      const res = await loginWithQuickEmail(cleanEmail)
+      localStorage.setItem("nteis_token", res.access_token)
+      let username = res.user?.username || cleanEmail
+      let role = res.user?.role || "analyst"
+      try {
+        const me = await getMe()
+        username = me.username
+        role = me.role
+      } catch (meErr: unknown) {
+        const meStatus = (meErr as { response?: { status?: number } })?.response?.status
+        if (meStatus === 401 || meStatus === 403) {
+          localStorage.removeItem("nteis_token")
+          throw meErr
+        }
+      }
+      setAuth(res.access_token, { username, role })
+      notify({
+        tone: "success",
+        title: "Welcome to NTEIS",
+        message: `Signed in as ${username}.`,
+      })
+      router.push("/dashboard")
+    } catch (err: unknown) {
+      const detail = extractDetail(
+        err,
+        "Unable to sign in with this email right now.",
+      )
+      setError(detail)
+      notify({
+        tone: "error",
+        title: "Sign in failed",
+        message: detail,
+      })
+    } finally {
+      submitLockRef.current = false
+      endProcessing()
+      setIsLoading(false)
+    }
   }
 
   const handleSignIn = async (e: React.FormEvent) => {
@@ -177,8 +260,13 @@ export default function LoginPage() {
           const me = await getMe()
           username = me.username
           role = me.role
-        } catch {
-          // Use verified login response if profile re-fetch fails
+        } catch (meErr: unknown) {
+          const meStatus = (meErr as { response?: { status?: number } })?.response?.status
+          if (meStatus === 401 || meStatus === 403) {
+            localStorage.removeItem("nteis_token")
+            throw meErr
+          }
+          // Use verified login response if profile re-fetch hit a transient error
         }
         setAuth(res.access_token, { username, role })
         notify({
@@ -196,7 +284,12 @@ export default function LoginPage() {
           const me = await getMe()
           resolvedUsername = me.username
           resolvedRole = me.role
-        } catch {
+        } catch (meErr: unknown) {
+          const meStatus = (meErr as { response?: { status?: number } })?.response?.status
+          if (meStatus === 401 || meStatus === 403) {
+            localStorage.removeItem("nteis_token")
+            throw meErr
+          }
           // Fallback to issued claim context
         }
         setAuth(data.access_token, {
@@ -279,6 +372,7 @@ export default function LoginPage() {
           message: res.message,
         })
         setTab("signin")
+        setUsePasswordMode(true)
         setChannel("supabase")
         setIdentifier(cleanEmail)
         return
@@ -381,7 +475,8 @@ export default function LoginPage() {
   const localEnabled =
     prototypeAuthEnabled !== null ? prototypeAuthEnabled : !supabaseEnvConfigured
   const canSwitchProviders = supabaseEnabled && localEnabled
-  const authUnavailable = !supabaseEnabled && !localEnabled
+  const isQuickSignInActive = quickEmailEnabled && !usePasswordMode
+  const authUnavailable = !supabaseEnabled && !localEnabled && !quickEmailEnabled
 
   return (
     <main
@@ -504,7 +599,9 @@ export default function LoginPage() {
                 </CardTitle>
                 <CardDescription>
                   {tab === "signin"
-                    ? "Enter your credentials to open the NTEIS workspace."
+                    ? isQuickSignInActive
+                      ? "Enter any email address to open the NTEIS workspace immediately."
+                      : "Enter your credentials to open the NTEIS workspace."
                     : tab === "signup"
                       ? "Register to explore synthetic multi-modal analytics."
                       : "We will email you a secure password recovery link."}
@@ -609,6 +706,52 @@ export default function LoginPage() {
                       </button>
                     </div>
                   </form>
+                ) : tab === "signin" && isQuickSignInActive ? (
+                  <form onSubmit={(e) => handleQuickEmailSignIn(e)} className="space-y-4">
+                    <div
+                      role="note"
+                      className="rounded-xl border border-teal-500/30 bg-teal-500/10 px-4 py-3 text-xs text-teal-900 dark:text-teal-200"
+                    >
+                      Quick Email Access is enabled for now — sign in with any valid email address without a password or confirmation link.
+                    </div>
+                    <Input
+                      label="Email"
+                      type="email"
+                      placeholder="name@example.com"
+                      autoComplete="email"
+                      aria-invalid={fieldError === "email" ? true : undefined}
+                      value={identifier}
+                      onChange={(e) => {
+                        setIdentifier(e.target.value)
+                        if (fieldError === "email") setFieldError(null)
+                      }}
+                      required
+                    />
+                    {error && (
+                      <div
+                        role="alert"
+                        className="rounded-xl bg-red-500/10 border border-red-500/25 px-4 py-3 text-sm text-red-700 dark:text-red-300"
+                      >
+                        {error}
+                      </div>
+                    )}
+                    <Button type="submit" className="w-full" isLoading={isLoading}>
+                      Continue with Email
+                    </Button>
+                    <div className="pt-1 text-center">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUsePasswordMode(true)
+                          setError("")
+                          setFieldError(null)
+                        }}
+                        className="text-xs text-spatial-muted hover:text-spatial-ink underline-offset-4 hover:underline transition-colors"
+                      >
+                        Use password / Supabase login instead
+                      </button>
+                    </div>
+                  </form>
                 ) : tab === "signin" ? (
                   <form onSubmit={handleSignIn} className="space-y-4">
                     <Input
@@ -676,26 +819,85 @@ export default function LoginPage() {
                         {!pendingConfirmEmail &&
                           channel === "supabase" &&
                           error.toLowerCase().includes("incorrect") && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setRecoverEmail(identifier.includes("@") ? identifier : "")
-                                setTab("recover")
-                                setError("")
-                              }}
-                              className="block text-xs font-semibold underline underline-offset-4 hover:opacity-80"
-                            >
-                              Forgot password? Send a password reset link instead
-                            </button>
+                            <div className="space-y-1.5 pt-0.5">
+                              {quickEmailEnabled && identifier.includes("@") && (
+                                <button
+                                  type="button"
+                                  disabled={isLoading}
+                                  onClick={() => handleQuickEmailSignIn(undefined, identifier)}
+                                  className="block text-xs font-semibold underline underline-offset-4 hover:opacity-80 disabled:opacity-50"
+                                >
+                                  Sign in directly with {identifier.trim()} (Quick Access)
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRecoverEmail(identifier.includes("@") ? identifier : "")
+                                  setTab("recover")
+                                  setError("")
+                                }}
+                                className="block text-xs font-semibold underline underline-offset-4 hover:opacity-80"
+                              >
+                                Forgot password? Send a password reset link instead
+                              </button>
+                              {identifier.includes("@") && (
+                                <button
+                                  type="button"
+                                  disabled={resending}
+                                  onClick={handleResendConfirmation}
+                                  className="block text-xs font-semibold underline underline-offset-4 hover:opacity-80 disabled:opacity-50"
+                                >
+                                  {resending
+                                    ? "Sending..."
+                                    : "Account not confirmed yet? Resend confirmation email"}
+                                </button>
+                              )}
+                            </div>
                           )}
                       </div>
                     )}
                     <Button type="submit" className="w-full" isLoading={isLoading}>
                       Sign in
                     </Button>
+                    {quickEmailEnabled && (
+                      <div className="pt-1 text-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUsePasswordMode(false)
+                            setError("")
+                            setFieldError(null)
+                          }}
+                          className="text-xs text-spatial-muted hover:text-spatial-ink underline-offset-4 hover:underline transition-colors"
+                        >
+                          Use quick any-email login instead
+                        </button>
+                      </div>
+                    )}
                   </form>
                 ) : (
                   <form onSubmit={handleSignUp} className="space-y-3.5">
+                    {quickEmailEnabled && (
+                      <div
+                        role="note"
+                        className="rounded-xl border border-teal-500/30 bg-teal-500/10 px-4 py-2.5 text-xs text-teal-900 dark:text-teal-200 flex items-center justify-between gap-2"
+                      >
+                        <span>Quick Email Access is active — no account needed right now.</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTab("signin")
+                            setUsePasswordMode(false)
+                            setError("")
+                            setFieldError(null)
+                          }}
+                          className="font-semibold underline underline-offset-4 shrink-0 hover:opacity-80"
+                        >
+                          Quick Sign In
+                        </button>
+                      </div>
+                    )}
                     <Input
                       label="Full name (optional)"
                       placeholder="Your name"
@@ -763,7 +965,7 @@ export default function LoginPage() {
                   </form>
                 )}
 
-                {canSwitchProviders && (
+                {canSwitchProviders && (!isQuickSignInActive || tab === "signup") && (
                   <div className="pt-1 text-center">
                     <button
                       type="button"

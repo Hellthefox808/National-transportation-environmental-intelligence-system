@@ -1,19 +1,61 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { AppShell } from "@/components/layout"
 import {
   calculateEmissions,
   calculateEvGridEmissions,
   createEmissionRecord,
+  listEmissionFactors,
 } from "@/lib/api"
 import { useAuth } from "@/contexts/auth-context"
 import { useExperience } from "@/contexts/experience-context"
 import { formatNumber } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
+import { Input, Select } from "@/components/ui/input"
 import { Card } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
+import { Badge, ModeBadge } from "@/components/ui/badge"
+
+const CALCULATOR_PRESETS: Array<{
+  label: string
+  mode: "road" | "aviation" | "maritime"
+  vehicleCategory?: string
+  fuelCategory?: string
+  isInternational?: boolean
+  distance: string
+  pollutant: string
+}> = [
+  {
+    label: "Delhi–Mumbai Freight",
+    mode: "road",
+    vehicleCategory: "heavy commercial vehicle",
+    fuelCategory: "diesel",
+    distance: "1420",
+    pollutant: "CO2",
+  },
+  {
+    label: "Urban E20 Commute",
+    mode: "road",
+    vehicleCategory: "passenger car",
+    fuelCategory: "E20",
+    distance: "45",
+    pollutant: "CO2",
+  },
+  {
+    label: "DEL–BOM Domestic Air",
+    mode: "aviation",
+    isInternational: false,
+    distance: "1150",
+    pollutant: "CO2",
+  },
+  {
+    label: "West Coast Maritime",
+    mode: "maritime",
+    isInternational: false,
+    distance: "1080",
+    pollutant: "SOx",
+  },
+]
 
 const VEHICLE_FUELS: Record<string, readonly string[]> = {
   "two-wheeler": ["petrol", "E20", "diesel", "CBG", "electric"],
@@ -56,8 +98,24 @@ interface CalculationResult {
   savedRecordId?: string
 }
 
+interface SessionRun extends CalculationResult {
+  id: string
+  label: string
+  distanceKm?: number
+  fuelCategory?: string
+  vehicleCategory?: string
+}
+
+interface FactorEntry {
+  transport_mode: string
+  vehicle_category?: string | null
+  fuel_category: string
+  pollutant: string
+  value: number
+}
+
 export default function CalculatorPage() {
-  const { user } = useAuth()
+  const { user, isAuthenticated, isHydrated } = useAuth()
   const { beginProcessing, endProcessing, notify } = useExperience()
   const [mode, setMode] = useState<"road" | "aviation" | "maritime">("road")
   const [vehicleCategory, setVehicleCategory] = useState("passenger car")
@@ -69,9 +127,60 @@ export default function CalculatorPage() {
   const [electricityKwh, setElectricityKwh] = useState("20")
   const [gridFactor, setGridFactor] = useState("710")
   const [result, setResult] = useState<CalculationResult | null>(null)
+  const [sessionRuns, setSessionRuns] = useState<SessionRun[]>([])
+  const [factors, setFactors] = useState<FactorEntry[]>([])
   const [error, setError] = useState("")
   const [isLoading, setIsLoading] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
+
+  useEffect(() => {
+    if (!isHydrated || !isAuthenticated) return
+    listEmissionFactors()
+      .then((rows) => {
+        if (Array.isArray(rows)) setFactors(rows as FactorEntry[])
+      })
+      .catch(() => undefined)
+  }, [isAuthenticated, isHydrated])
+
+  const recordSessionRun = (
+    item: CalculationResult,
+    meta: { label: string; distanceKm?: number; fuelCategory?: string; vehicleCategory?: string },
+  ) => {
+    setSessionRuns((prev) =>
+      [
+        {
+          ...item,
+          ...meta,
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        },
+        ...prev,
+      ].slice(0, 6),
+    )
+  }
+
+  const fuelComparison = useMemo(() => {
+    if (mode !== "road" || factors.length === 0) return []
+    const parsedDist = parseFloat(distance)
+    const dist = Number.isFinite(parsedDist) && parsedDist >= 0 ? parsedDist : 100
+    const matching = factors.filter(
+      (f) =>
+        f.transport_mode.toLowerCase() === "road" &&
+        (f.vehicle_category || "").toLowerCase() === vehicleCategory.toLowerCase() &&
+        f.pollutant.toLowerCase() === pollutant.toLowerCase(),
+    )
+    const dedup = new Map<string, number>()
+    for (const row of matching) {
+      const key = row.fuel_category
+      if (!dedup.has(key)) dedup.set(key, Number(row.value))
+    }
+    return Array.from(dedup.entries())
+      .map(([fuel, factorVal]) => ({
+        fuel,
+        value: Math.round(factorVal * dist * 100) / 100,
+        active: fuel.toLowerCase() === fuelCategory.toLowerCase(),
+      }))
+      .sort((a, b) => b.value - a.value)
+  }, [distance, factors, fuelCategory, mode, pollutant, vehicleCategory])
 
   const canPersist = user?.role === "analyst" || user?.role === "administrator"
   const availableFuels = VEHICLE_FUELS[vehicleCategory] || ["petrol"]
@@ -118,11 +227,21 @@ export default function CalculatorPage() {
     beginProcessing()
     try {
       const data = await calculateEmissions(buildPayload(parsedDistance))
-      setResult({
+      const nextRes: CalculationResult = {
         ...data.calculation,
         pollutant,
         transport_mode: mode,
         is_international: mode !== "road" ? isInternational : undefined,
+      }
+      setResult(nextRes)
+      recordSessionRun(nextRes, {
+        label:
+          mode === "road"
+            ? `${vehicleCategory} (${fuelCategory})`
+            : `${MODE_LABELS[mode]} (${isInternational ? "Intl" : mode === "aviation" ? "Domestic" : "Coastal"})`,
+        distanceKm: parsedDistance,
+        fuelCategory: mode === "road" ? fuelCategory : undefined,
+        vehicleCategory: mode === "road" ? vehicleCategory : undefined,
       })
       notify({
         tone: "success",
@@ -156,7 +275,7 @@ export default function CalculatorPage() {
     beginProcessing()
     try {
       const res = await createEmissionRecord(buildPayload(parsedDistance))
-      setResult({
+      const savedRes: CalculationResult = {
         emission_value: res.record.emission_value,
         emission_unit: res.record.emission_unit,
         provenance_class: res.record.provenance_class,
@@ -166,6 +285,14 @@ export default function CalculatorPage() {
         is_international: mode !== "road" ? isInternational : undefined,
         notes: res.record.notes || undefined,
         savedRecordId: res.record.id,
+      }
+      setResult(savedRes)
+      recordSessionRun(savedRes, {
+        label:
+          mode === "road"
+            ? `${vehicleCategory} (${fuelCategory}) · Saved`
+            : `${MODE_LABELS[mode]} · Saved`,
+        distanceKm: parsedDistance,
       })
       notify({
         tone: "success",
@@ -206,10 +333,14 @@ export default function CalculatorPage() {
         reporting_period: reportingPeriod.trim() || "2026-12",
         source_dataset: "synthetic",
       })
-      setResult({
+      const evRes: CalculationResult = {
         ...data.calculation,
         pollutant: "CO2 (Upstream Grid)",
         transport_mode: "ev-grid",
+      }
+      setResult(evRes)
+      recordSessionRun(evRes, {
+        label: `EV Grid (${kwh} kWh @ ${ef} g/kWh)`,
       })
       notify({
         tone: "info",
@@ -227,6 +358,16 @@ export default function CalculatorPage() {
     }
   }
 
+  const applyPreset = (preset: (typeof CALCULATOR_PRESETS)[number]) => {
+    setError("")
+    setMode(preset.mode)
+    if (preset.vehicleCategory) setVehicleCategory(preset.vehicleCategory)
+    if (preset.fuelCategory) setFuelCategory(preset.fuelCategory)
+    setIsInternational(Boolean(preset.isInternational))
+    setDistance(preset.distance)
+    setPollutant(preset.pollutant)
+  }
+
   const isEV = mode === "road" && fuelCategory === "electric"
 
   return (
@@ -235,6 +376,32 @@ export default function CalculatorPage() {
       subtitle="Deterministic transportation emissions estimation across Road, Aviation, and Maritime"
       boundaryText="PROTOTYPE v0.2 — Synthetic Data Only. Results are ESTIMATED, not MEASURED."
     >
+      <div className="mb-5 flex flex-wrap items-center gap-2">
+        <span className="text-xs font-semibold uppercase tracking-wider text-spatial-muted mr-1">
+          Quick Presets
+        </span>
+        {CALCULATOR_PRESETS.map((preset) => (
+          <button
+            key={preset.label}
+            type="button"
+            onClick={() => applyPreset(preset)}
+            className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-full material-ambient text-xs font-medium text-spatial-secondary hover:text-spatial-ink hover:material-crystal transition-all"
+          >
+            <span
+              aria-hidden="true"
+              className={`h-1.5 w-1.5 rounded-full ${
+                preset.mode === "road"
+                  ? "bg-teal-500"
+                  : preset.mode === "aviation"
+                    ? "bg-sky-400"
+                    : "bg-amber-500"
+              }`}
+            />
+            {preset.label}
+          </button>
+        ))}
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-6 space-y-6">
           {/* Primary Activity Calculator */}
@@ -275,47 +442,31 @@ export default function CalculatorPage() {
 
               {mode === "road" && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="vehicle-category"
-                      className="block text-sm font-medium text-spatial-secondary"
-                    >
-                      Vehicle Category
-                    </label>
-                    <select
-                      id="vehicle-category"
-                      value={vehicleCategory}
-                      onChange={(e) => handleVehicleChange(e.target.value)}
-                      className="block w-full min-h-[44px] rounded-xl border border-black/10 dark:border-white/15 bg-white/75 dark:bg-white/5 px-3.5 py-2 text-sm text-spatial-ink focus:outline-none focus:ring-2 focus:ring-spatial-accent"
-                    >
-                      {VEHICLE_CATEGORIES.map((c) => (
-                        <option key={c} value={c} className="bg-white dark:bg-slate-900">
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <Select
+                    id="vehicle-category"
+                    label="Vehicle Category"
+                    value={vehicleCategory}
+                    onChange={(e) => handleVehicleChange(e.target.value)}
+                  >
+                    {VEHICLE_CATEGORIES.map((c) => (
+                      <option key={c} value={c} className="bg-white dark:bg-slate-900">
+                        {c}
+                      </option>
+                    ))}
+                  </Select>
 
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="fuel-category"
-                      className="block text-sm font-medium text-spatial-secondary"
-                    >
-                      Fuel Category
-                    </label>
-                    <select
-                      id="fuel-category"
-                      value={fuelCategory}
-                      onChange={(e) => setFuelCategory(e.target.value)}
-                      className="block w-full min-h-[44px] rounded-xl border border-black/10 dark:border-white/15 bg-white/75 dark:bg-white/5 px-3.5 py-2 text-sm text-spatial-ink focus:outline-none focus:ring-2 focus:ring-spatial-accent"
-                    >
-                      {availableFuels.map((f) => (
-                        <option key={f} value={f} className="bg-white dark:bg-slate-900">
-                          {f}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  <Select
+                    id="fuel-category"
+                    label="Fuel Category"
+                    value={fuelCategory}
+                    onChange={(e) => setFuelCategory(e.target.value)}
+                  >
+                    {availableFuels.map((f) => (
+                      <option key={f} value={f} className="bg-white dark:bg-slate-900">
+                        {f}
+                      </option>
+                    ))}
+                  </Select>
                 </div>
               )}
 
@@ -375,26 +526,18 @@ export default function CalculatorPage() {
                   required
                 />
 
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="pollutant-select"
-                    className="block text-sm font-medium text-spatial-secondary"
-                  >
-                    Pollutant
-                  </label>
-                  <select
-                    id="pollutant-select"
-                    value={pollutant}
-                    onChange={(e) => setPollutant(e.target.value)}
-                    className="block w-full min-h-[44px] rounded-xl border border-black/10 dark:border-white/15 bg-white/75 dark:bg-white/5 px-3.5 py-2 text-sm text-spatial-ink focus:outline-none focus:ring-2 focus:ring-spatial-accent"
-                  >
-                    {availablePollutants.map((p) => (
-                      <option key={p} value={p} className="bg-white dark:bg-slate-900">
-                        {p}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <Select
+                  id="pollutant-select"
+                  label="Pollutant"
+                  value={pollutant}
+                  onChange={(e) => setPollutant(e.target.value)}
+                >
+                  {availablePollutants.map((p) => (
+                    <option key={p} value={p} className="bg-white dark:bg-slate-900">
+                      {p}
+                    </option>
+                  ))}
+                </Select>
               </div>
 
               <Input
@@ -475,8 +618,9 @@ export default function CalculatorPage() {
           </Card>
         </div>
 
-        {/* Output panel */}
-        <Card material="crystal" hover tilt className="lg:col-span-6">
+        {/* Output, What-If Comparison & Session History */}
+        <div className="lg:col-span-6 space-y-6">
+        <Card material="crystal" hover tilt>
           {result ? (
             <div>
               <div className="flex items-center justify-between gap-3 mb-5">
@@ -488,7 +632,10 @@ export default function CalculatorPage() {
                     Deterministic output with provenance metadata
                   </p>
                 </div>
-                <Badge variant="warning">{result.provenance_class}</Badge>
+                <div className="flex items-center gap-2">
+                  <ModeBadge mode={result.transport_mode === "ev-grid" ? "road" : result.transport_mode} />
+                  <Badge variant="warning">{result.provenance_class}</Badge>
+                </div>
               </div>
 
               <div className="p-5 rounded-2xl bg-black/[0.03] dark:bg-white/[0.04] border border-black/5 dark:border-white/10 mb-4">
@@ -502,13 +649,20 @@ export default function CalculatorPage() {
                     : ""}
                   )
                 </p>
-                <div className="flex items-baseline gap-2">
-                  <span className="text-4xl font-semibold tracking-tight text-spatial-ink tabular-nums">
-                    {formatNumber(result.emission_value)}
-                  </span>
-                  <span className="text-sm font-mono text-spatial-secondary">
-                    {result.emission_unit}
-                  </span>
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div className="flex items-baseline gap-2">
+                    <span className="text-4xl font-semibold tracking-tight text-spatial-ink tabular-nums">
+                      {formatNumber(result.emission_value)}
+                    </span>
+                    <span className="text-sm font-mono text-spatial-secondary">
+                      {result.emission_unit}
+                    </span>
+                  </div>
+                  {result.emission_unit === "g" && result.emission_value >= 1000 && (
+                    <span className="text-xs font-mono px-2.5 py-1 rounded-lg bg-teal-600/10 text-teal-800 dark:text-teal-200 tabular-nums">
+                      = {formatNumber(Number((result.emission_value / 1000).toFixed(2)))} kg
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -602,6 +756,95 @@ export default function CalculatorPage() {
             </div>
           )}
         </Card>
+
+        {fuelComparison.length > 1 && (
+          <Card material="frosted">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div>
+                <h2 className="text-base font-semibold text-spatial-ink">
+                  Powertrain &amp; Fuel Comparison ({vehicleCategory})
+                </h2>
+                <p className="text-xs text-spatial-secondary">
+                  Estimated {pollutant} across fuels for {distance || "100"} km
+                </p>
+              </div>
+              <Badge variant="secondary" className="font-mono text-[10px]">
+                WHAT-IF
+              </Badge>
+            </div>
+            <div className="space-y-2.5">
+              {(() => {
+                const maxVal = Math.max(...fuelComparison.map((f) => f.value), 1)
+                return fuelComparison.map((item) => {
+                  const widthPct = item.value > 0 ? Math.max(6, (item.value / maxVal) * 100) : 2
+                  return (
+                    <div key={item.fuel} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs tabular-nums">
+                        <span className="inline-flex items-center gap-1.5 font-medium text-spatial-ink capitalize">
+                          <span>{item.fuel}</span>
+                          {item.active && (
+                            <Badge variant="default" className="text-[10px]">
+                              Selected
+                            </Badge>
+                          )}
+                        </span>
+                        <span className="font-mono text-spatial-secondary">
+                          {formatNumber(item.value)} g
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded-full bg-black/5 dark:bg-white/10 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-smooth ${
+                            item.value === 0
+                              ? "bg-emerald-500"
+                              : item.active
+                                ? "bg-spatial-accent"
+                                : "bg-slate-400 dark:bg-slate-500"
+                          }`}
+                          style={{ width: `${widthPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )
+                })
+              })()}
+            </div>
+          </Card>
+        )}
+
+        {sessionRuns.length > 0 && (
+          <Card material="frosted">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <h2 className="text-base font-semibold text-spatial-ink">
+                Recent Session Runs
+              </h2>
+              <Badge variant="secondary" className="tabular-nums">
+                {sessionRuns.length}
+              </Badge>
+            </div>
+            <div className="space-y-2">
+              {sessionRuns.map((run) => (
+                <button
+                  key={run.id}
+                  type="button"
+                  onClick={() => setResult(run)}
+                  className="w-full flex items-center justify-between gap-3 p-3 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] hover:bg-teal-600/10 text-left text-xs transition-colors"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <ModeBadge mode={run.transport_mode === "ev-grid" ? "road" : run.transport_mode} />
+                    <span className="font-medium text-spatial-ink truncate capitalize">
+                      {run.label}
+                    </span>
+                  </div>
+                  <span className="font-mono text-spatial-ink shrink-0 tabular-nums">
+                    {formatNumber(run.emission_value)} {run.emission_unit} {run.pollutant}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </Card>
+        )}
+        </div>
       </div>
     </AppShell>
   )

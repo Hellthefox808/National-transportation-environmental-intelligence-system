@@ -59,6 +59,7 @@ def create_access_token(
     expires_delta: Optional[timedelta] = None,
     role: Optional[str] = None,
     username: Optional[str] = None,
+    provider: Optional[str] = None,
 ) -> str:
     now = datetime.now(timezone.utc)
     if expires_delta is not None:
@@ -79,6 +80,8 @@ def create_access_token(
         to_encode["role"] = role
     if username:
         to_encode["username"] = username
+    if provider:
+        to_encode["provider"] = provider
     return jwt.encode(to_encode, settings.SECRET_KEY, algorithm="HS256")
 
 
@@ -93,6 +96,45 @@ def decode_token(token: str) -> Optional[Dict[str, Any]]:
             options={"require": ["exp", "sub", "iat"]},
         )
         if payload.get("type") != "access":
+            return None
+        return payload
+    except JWTError:
+        return None
+
+
+def create_quick_refresh_token(
+    subject: Union[str, Any],
+    role: str,
+    username: str,
+    expires_delta: timedelta = timedelta(days=7),
+) -> str:
+    now = datetime.now(timezone.utc)
+    to_encode: Dict[str, Any] = {
+        "exp": now + expires_delta,
+        "iat": now,
+        "jti": str(uuid.uuid4()),
+        "iss": JWT_ISSUER,
+        "aud": JWT_AUDIENCE,
+        "type": "quick_refresh",
+        "provider": "quick_email",
+        "sub": str(subject),
+        "role": role,
+        "username": username,
+    }
+    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm="HS256")
+
+
+def decode_quick_refresh_token(token: str) -> Optional[Dict[str, Any]]:
+    try:
+        payload = jwt.decode(
+            token,
+            settings.SECRET_KEY,
+            algorithms=["HS256"],
+            issuer=JWT_ISSUER,
+            audience=JWT_AUDIENCE,
+            options={"require": ["exp", "sub", "iat"]},
+        )
+        if payload.get("type") != "quick_refresh":
             return None
         return payload
     except JWTError:

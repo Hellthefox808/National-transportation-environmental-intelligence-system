@@ -770,3 +770,377 @@ export function summarizeRecords(records: Array<Record<string, unknown>>) {
     boundary_notice: EMISSION_BOUNDARY_NOTICE,
   }
 }
+
+export function buildQuickShowcaseRecords(
+  ownerUserId: string,
+  actorUsername: string,
+): Array<Record<string, unknown>> {
+  const specs: Array<{
+    idSuffix: string
+    transport_mode: "road" | "aviation" | "maritime"
+    vehicle_category: string
+    fuel_category: string
+    distance_km: number
+    is_international?: boolean
+    pollutant: string
+    corridor: string
+  }> = [
+    {
+      idSuffix: "001",
+      transport_mode: "road",
+      vehicle_category: "heavy commercial vehicle",
+      fuel_category: "diesel",
+      distance_km: 1420,
+      pollutant: "CO2",
+      corridor: "Delhi-Mumbai Freight Spine",
+    },
+    {
+      idSuffix: "002",
+      transport_mode: "road",
+      vehicle_category: "heavy commercial vehicle",
+      fuel_category: "diesel",
+      distance_km: 1420,
+      pollutant: "NOx",
+      corridor: "Delhi-Mumbai Freight Spine",
+    },
+    {
+      idSuffix: "003",
+      transport_mode: "road",
+      vehicle_category: "passenger car",
+      fuel_category: "E20",
+      distance_km: 85,
+      pollutant: "CO2",
+      corridor: "Bengaluru Urban E20 Fleet",
+    },
+    {
+      idSuffix: "004",
+      transport_mode: "road",
+      vehicle_category: "bus",
+      fuel_category: "CNG",
+      distance_km: 210,
+      pollutant: "CO2",
+      corridor: "NCR-Jaipur CNG Express",
+    },
+    {
+      idSuffix: "005",
+      transport_mode: "road",
+      vehicle_category: "bus",
+      fuel_category: "electric",
+      distance_km: 160,
+      pollutant: "CO2",
+      corridor: "Pune Metro Feeder EV",
+    },
+    {
+      idSuffix: "006",
+      transport_mode: "road",
+      vehicle_category: "two-wheeler",
+      fuel_category: "petrol",
+      distance_km: 42,
+      pollutant: "CO2",
+      corridor: "Hyderabad Commuter Ring",
+    },
+    {
+      idSuffix: "007",
+      transport_mode: "aviation",
+      vehicle_category: "narrow-body",
+      fuel_category: "jet_fuel",
+      distance_km: 1150,
+      is_international: false,
+      pollutant: "CO2",
+      corridor: "DEL-BOM Domestic Trunk",
+    },
+    {
+      idSuffix: "008",
+      transport_mode: "aviation",
+      vehicle_category: "narrow-body",
+      fuel_category: "jet_fuel",
+      distance_km: 1150,
+      is_international: false,
+      pollutant: "NOx",
+      corridor: "DEL-BOM Domestic Trunk",
+    },
+    {
+      idSuffix: "009",
+      transport_mode: "aviation",
+      vehicle_category: "wide-body",
+      fuel_category: "jet_fuel",
+      distance_km: 3850,
+      is_international: true,
+      pollutant: "CO2",
+      corridor: "BLR-SIN International Arc",
+    },
+    {
+      idSuffix: "010",
+      transport_mode: "maritime",
+      vehicle_category: "coastal tanker",
+      fuel_category: "marine_fuel",
+      distance_km: 1080,
+      is_international: false,
+      pollutant: "CO2",
+      corridor: "Mumbai-Kochi Coastal Lane",
+    },
+    {
+      idSuffix: "011",
+      transport_mode: "maritime",
+      vehicle_category: "coastal tanker",
+      fuel_category: "marine_fuel",
+      distance_km: 1080,
+      is_international: false,
+      pollutant: "SOx",
+      corridor: "Mumbai-Kochi Coastal Lane",
+    },
+    {
+      idSuffix: "012",
+      transport_mode: "maritime",
+      vehicle_category: "container feeder",
+      fuel_category: "marine_fuel",
+      distance_km: 2400,
+      is_international: true,
+      pollutant: "NOx",
+      corridor: "Chennai-Colombo Feeder",
+    },
+  ]
+
+  const baseTimestamp = "2026-12-09T08:00:00.000Z"
+  return specs.map((spec) => {
+    const calc = calculateEmission({
+      transport_mode: spec.transport_mode,
+      vehicle_category: spec.vehicle_category,
+      fuel_category: spec.fuel_category,
+      distance_km: spec.distance_km,
+      is_international: spec.is_international,
+      pollutant: spec.pollutant,
+    })
+    const hash = createHash("sha256")
+      .update(`${ownerUserId}:showcase:${spec.idSuffix}`)
+      .digest("hex")
+    const recordId = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`
+    return {
+      id: recordId,
+      owner_user_id: ownerUserId,
+      transport_mode: spec.transport_mode,
+      vehicle_category: spec.vehicle_category,
+      fuel_category: spec.fuel_category,
+      distance_km: spec.distance_km,
+      fuel_consumed_l: null,
+      pollutant: spec.pollutant,
+      emission_value: calc.emission_value,
+      emission_unit: calc.emission_unit,
+      provenance_class: calc.provenance_class,
+      methodology_version: calc.methodology_version,
+      emission_factor_id: null,
+      emission_factor_version: METHODOLOGY_VERSION,
+      reporting_period: "2026-12",
+      calculation_timestamp: baseTimestamp,
+      source_dataset: "synthetic",
+      quality_validation_status: "validated",
+      notes: calc.notes || `Synthetic corridor sample: ${spec.corridor}`,
+      metadata: {
+        synthetic: true,
+        corridor: spec.corridor,
+        actor: actorUsername,
+        inputs: calc.calculation_inputs,
+      },
+    }
+  })
+}
+
+export function buildQuickShowcaseAlerts(
+  actorUsername: string,
+): Array<Record<string, unknown>> {
+  return [
+    {
+      id: "00000000-0000-4000-8000-00000000a001",
+      rule_code: "SYN-ROAD-CO2-01",
+      transport_mode: "road",
+      pollutant: "CO2",
+      observed_value: 923000,
+      threshold_value: 250000,
+      unit: "g",
+      severity: "warning",
+      provenance_class: "ESTIMATED",
+      synthetic: true,
+      message:
+        "[SYN-ROAD-CO2-01] Synthetic road CO2 estimate 923000 g exceeded informational threshold 250000 g.",
+      triggered_by: actorUsername,
+      created_at: "2026-12-09T08:05:00.000Z",
+    },
+    {
+      id: "00000000-0000-4000-8000-00000000a002",
+      rule_code: "SYN-MAR-SOX-01",
+      transport_mode: "maritime",
+      pollutant: "SOx",
+      observed_value: 54,
+      threshold_value: 50,
+      unit: "g",
+      severity: "info",
+      provenance_class: "ESTIMATED",
+      synthetic: true,
+      message:
+        "[SYN-MAR-SOX-01] Synthetic maritime SOx estimate 54 g exceeded informational threshold 50 g.",
+      triggered_by: actorUsername,
+      created_at: "2026-12-09T08:04:00.000Z",
+    },
+  ]
+}
+
+export function buildQuickShowcaseAuditLogs(
+  ownerUserId: string,
+  actorUsername: string,
+): Array<Record<string, unknown>> {
+  return [
+    {
+      id: "00000000-0000-4000-8000-00000000b001",
+      actor_user_id: ownerUserId,
+      actor_id: actorUsername.slice(0, 100),
+      action: "synthetic_baseline.seeded",
+      resource_type: "emission_record",
+      resource_id: ownerUserId,
+      details: { record_count: 12, synthetic: true },
+      created_at: "2026-12-09T08:01:00.000Z",
+    },
+    {
+      id: "00000000-0000-4000-8000-00000000b002",
+      actor_user_id: ownerUserId,
+      actor_id: actorUsername.slice(0, 100),
+      action: "auth.quick_email_login",
+      resource_type: "user_profile",
+      resource_id: ownerUserId,
+      details: { role: "analyst", provider: "quick_email" },
+      created_at: "2026-12-09T08:00:00.000Z",
+    },
+  ]
+}
+
+export const DEMO_STATA_FILENAME = "nteis_synthetic_transport_2026.dta"
+
+const DEMO_STATA_ROWS: Array<Record<string, unknown>> = [
+  {
+    record_id: "SYN-DTA-001",
+    state_name: "Maharashtra",
+    transport_mode: "road",
+    vehicle_cat: "heavy_commercial",
+    fuel_type: "diesel",
+    distance_km: 1420,
+    co2_g: 923000,
+    provenance: "ESTIMATED",
+  },
+  {
+    record_id: "SYN-DTA-002",
+    state_name: "Karnataka",
+    transport_mode: "road",
+    vehicle_cat: "passenger_car",
+    fuel_type: "E20",
+    distance_km: 85,
+    co2_g: 9180,
+    provenance: "ESTIMATED",
+  },
+  {
+    record_id: "SYN-DTA-003",
+    state_name: "Delhi (NCT)",
+    transport_mode: "road",
+    vehicle_cat: "bus",
+    fuel_type: "CNG",
+    distance_km: 210,
+    co2_g: 172200,
+    provenance: "ESTIMATED",
+  },
+  {
+    record_id: "SYN-DTA-004",
+    state_name: "Delhi (NCT)",
+    transport_mode: "aviation",
+    vehicle_cat: "narrow_body",
+    fuel_type: "jet_fuel",
+    distance_km: 1150,
+    co2_g: 103500,
+    provenance: "ESTIMATED",
+  },
+  {
+    record_id: "SYN-DTA-005",
+    state_name: "Maharashtra",
+    transport_mode: "maritime",
+    vehicle_cat: "coastal_tanker",
+    fuel_type: "marine_fuel",
+    distance_km: 1080,
+    co2_g: 12960,
+    provenance: "ESTIMATED",
+  },
+  {
+    record_id: "SYN-DTA-006",
+    state_name: "Tamil Nadu",
+    transport_mode: "maritime",
+    vehicle_cat: "container_feeder",
+    fuel_type: "marine_fuel",
+    distance_km: 640,
+    co2_g: 7680,
+    provenance: "ESTIMATED",
+  },
+  {
+    record_id: "SYN-DTA-007",
+    state_name: "Gujarat",
+    transport_mode: "road",
+    vehicle_cat: "bus",
+    fuel_type: "electric",
+    distance_km: 160,
+    co2_g: 0,
+    provenance: "ESTIMATED",
+  },
+  {
+    record_id: "SYN-DTA-008",
+    state_name: "Telangana",
+    transport_mode: "road",
+    vehicle_cat: "two_wheeler",
+    fuel_type: "petrol",
+    distance_km: 42,
+    co2_g: 2310,
+    provenance: "ESTIMATED",
+  },
+]
+
+export function getDemoStataInfo() {
+  const columns = Object.keys(DEMO_STATA_ROWS[0])
+  return {
+    filename: DEMO_STATA_FILENAME,
+    file_path: `synthetic://demo/${DEMO_STATA_FILENAME}`,
+    file_size_bytes: 18432,
+    variable_count: columns.length,
+    observation_count: DEMO_STATA_ROWS.length,
+    variable_names: columns,
+    value_labels: {
+      provenance: { ESTIMATED: "Synthetic deterministic model estimate" },
+    },
+    variable_labels: {
+      record_id: "Synthetic Observation ID",
+      state_name: "Indian State / UT",
+      transport_mode: "Transport Domain",
+      vehicle_cat: "Vehicle / Asset Class",
+      fuel_type: "Fuel / Energy Vector",
+      distance_km: "Activity Distance (km)",
+      co2_g: "Estimated CO2 Tailpipe (g)",
+      provenance: "Data Provenance Class",
+    },
+    data_types: {
+      record_id: "str16",
+      state_name: "str24",
+      transport_mode: "str12",
+      vehicle_cat: "str20",
+      fuel_type: "str12",
+      distance_km: "double",
+      co2_g: "double",
+      provenance: "str12",
+    },
+  }
+}
+
+export function getDemoStataPreview(limit = 10) {
+  const safeLimit = Math.min(100, Math.max(1, limit))
+  const rows = DEMO_STATA_ROWS.slice(0, safeLimit)
+  return {
+    filename: DEMO_STATA_FILENAME,
+    columns: Object.keys(DEMO_STATA_ROWS[0]),
+    row_count: rows.length,
+    preview: rows,
+    boundary_notice:
+      "All data is SYNTHETIC — built-in Stata prototype preview. Attach FastAPI for binary .dta uploads.",
+  }
+}

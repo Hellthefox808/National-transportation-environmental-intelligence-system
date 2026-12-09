@@ -27,6 +27,69 @@ BOUNDARY_NOTICE = (
     "All data is SYNTHETIC — simulated for prototype demonstration. "
     "No live government database access. No real citizen location histories."
 )
+DEMO_STATA_FILENAME = "nteis_synthetic_transport_2026.dta"
+DEMO_STATA_ROWS = [
+    {
+        "record_id": "SYN-DTA-001",
+        "state_name": "Maharashtra",
+        "transport_mode": "road",
+        "vehicle_cat": "heavy_commercial",
+        "fuel_type": "diesel",
+        "distance_km": 1420,
+        "co2_g": 923000,
+        "provenance": "ESTIMATED",
+    },
+    {
+        "record_id": "SYN-DTA-002",
+        "state_name": "Karnataka",
+        "transport_mode": "road",
+        "vehicle_cat": "passenger_car",
+        "fuel_type": "E20",
+        "distance_km": 85,
+        "co2_g": 9180,
+        "provenance": "ESTIMATED",
+    },
+    {
+        "record_id": "SYN-DTA-003",
+        "state_name": "Delhi (NCT)",
+        "transport_mode": "road",
+        "vehicle_cat": "bus",
+        "fuel_type": "CNG",
+        "distance_km": 210,
+        "co2_g": 172200,
+        "provenance": "ESTIMATED",
+    },
+    {
+        "record_id": "SYN-DTA-004",
+        "state_name": "Delhi (NCT)",
+        "transport_mode": "aviation",
+        "vehicle_cat": "narrow_body",
+        "fuel_type": "jet_fuel",
+        "distance_km": 1150,
+        "co2_g": 103500,
+        "provenance": "ESTIMATED",
+    },
+    {
+        "record_id": "SYN-DTA-005",
+        "state_name": "Maharashtra",
+        "transport_mode": "maritime",
+        "vehicle_cat": "coastal_tanker",
+        "fuel_type": "marine_fuel",
+        "distance_km": 1080,
+        "co2_g": 12960,
+        "provenance": "ESTIMATED",
+    },
+    {
+        "record_id": "SYN-DTA-006",
+        "state_name": "Tamil Nadu",
+        "transport_mode": "maritime",
+        "vehicle_cat": "container_feeder",
+        "fuel_type": "marine_fuel",
+        "distance_km": 640,
+        "co2_g": 7680,
+        "provenance": "ESTIMATED",
+    },
+]
 MAX_STATA_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB safety cap
 _SAFE_DTA_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.dta$")
 
@@ -39,7 +102,10 @@ _SAFE_DTA_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.dta$")
 )
 def list_stata_files(current_user=Depends(get_current_user)):
     """List all .dta files in the backend data directory."""
-    return StataReader.list_dta_files()
+    files = StataReader.list_dta_files()
+    if DEMO_STATA_FILENAME not in files:
+        return [DEMO_STATA_FILENAME, *files]
+    return files
 
 
 @router.get(
@@ -53,6 +119,39 @@ def get_stata_file_info(
     current_user=Depends(get_current_user),
 ):
     """Return metadata (variables, observations, types, labels) for a .dta file."""
+    if filename == DEMO_STATA_FILENAME and filename not in StataReader.list_dta_files():
+        cols = list(DEMO_STATA_ROWS[0].keys())
+        return {
+            "filename": DEMO_STATA_FILENAME,
+            "file_path": f"synthetic://demo/{DEMO_STATA_FILENAME}",
+            "file_size_bytes": 18432,
+            "variable_count": len(cols),
+            "observation_count": len(DEMO_STATA_ROWS),
+            "variable_names": cols,
+            "value_labels": {
+                "provenance": {"ESTIMATED": "Synthetic deterministic model estimate"}
+            },
+            "variable_labels": {
+                "record_id": "Synthetic Observation ID",
+                "state_name": "Indian State / UT",
+                "transport_mode": "Transport Domain",
+                "vehicle_cat": "Vehicle / Asset Class",
+                "fuel_type": "Fuel / Energy Vector",
+                "distance_km": "Activity Distance (km)",
+                "co2_g": "Estimated CO2 Tailpipe (g)",
+                "provenance": "Data Provenance Class",
+            },
+            "data_types": {
+                "record_id": "str16",
+                "state_name": "str24",
+                "transport_mode": "str12",
+                "vehicle_cat": "str20",
+                "fuel_type": "str12",
+                "distance_km": "double",
+                "co2_g": "double",
+                "provenance": "str12",
+            },
+        }
     try:
         return StataReader.get_file_info(filename)
     except FileNotFoundError as exc:
@@ -78,6 +177,15 @@ def preview_stata_file(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="limit must be between 1 and 100",
         )
+    if filename == DEMO_STATA_FILENAME and filename not in StataReader.list_dta_files():
+        rows = DEMO_STATA_ROWS[:limit]
+        return {
+            "filename": DEMO_STATA_FILENAME,
+            "columns": list(DEMO_STATA_ROWS[0].keys()),
+            "row_count": len(rows),
+            "preview": rows,
+            "boundary_notice": BOUNDARY_NOTICE,
+        }
     try:
         preview = StataReader.preview_dta(filename, limit=limit)
     except FileNotFoundError as exc:

@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     CORS_ORIGINS: list[str] = ["http://localhost:3000"]
     ALLOWED_HOSTS: list[str] = ["localhost", "127.0.0.1", "backend", "testserver"]
     PROTOTYPE_MODE: bool = True
+    QUICK_EMAIL_LOGIN: bool = True
     SYNTHETIC_DATA_ONLY: bool = True
     LIVE_GOV_DB_ACCESS: bool = False
 

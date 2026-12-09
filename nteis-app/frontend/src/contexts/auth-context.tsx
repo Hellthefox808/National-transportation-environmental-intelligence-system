@@ -9,6 +9,7 @@ import {
   ReactNode,
 } from "react"
 import { usePathname, useRouter } from "next/navigation"
+import { API_BASE, tryRefreshSession } from "@/lib/api"
 
 export interface AuthUser {
   username: string
@@ -111,7 +112,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
           // Sync authoritative role/username from /api/v1/auth/me (e.g. DB user_profiles role)
           try {
-            const meRes = await fetch("/api/v1/auth/me", {
+            const meRes = await fetch(`${API_BASE}/auth/me`, {
               headers: { Authorization: `Bearer ${storedToken}` },
               cache: "no-store",
             })
@@ -122,39 +123,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                 setUser(synced)
                 localStorage.setItem("nteis_user", JSON.stringify(synced))
               }
-            } else if (meRes.status === 401 && active) {
-              localStorage.removeItem("nteis_token")
-              localStorage.removeItem("nteis_user")
-              setTokenState(null)
-              setUser(null)
+            } else if (meRes.status === 401) {
+              const refreshed = await tryRefreshSession()
+              if (refreshed?.access_token && active) {
+                setTokenState(refreshed.access_token)
+                setUser(refreshed.user)
+              } else if (!refreshed && active) {
+                localStorage.removeItem("nteis_token")
+                localStorage.removeItem("nteis_user")
+                setTokenState(null)
+                setUser(null)
+              }
             }
           } catch {
             // Keep locally verified JWT claims if transient network error occurs
           }
         } else {
-          // Attempt transparent session recovery using HttpOnly refresh cookie if present
+          // Attempt single-flight session recovery using HttpOnly refresh cookie if present
           let refreshed = false
           if (storedToken) {
-            try {
-              const refRes = await fetch("/api/v1/auth/refresh", {
-                method: "POST",
-                cache: "no-store",
-              })
-              if (refRes.ok && active) {
-                const refData = (await refRes.json()) as {
-                  access_token?: string
-                  user?: AuthUser
-                }
-                if (refData.access_token && refData.user) {
-                  localStorage.setItem("nteis_token", refData.access_token)
-                  localStorage.setItem("nteis_user", JSON.stringify(refData.user))
-                  setTokenState(refData.access_token)
-                  setUser(refData.user)
-                  refreshed = true
-                }
+            const refData = await tryRefreshSession()
+            if (refData?.access_token && refData.user) {
+              refreshed = true
+              if (active) {
+                setTokenState(refData.access_token)
+                setUser(refData.user)
               }
-            } catch {
-              // Fall through cleanly to signed-out state
             }
           }
           if (!refreshed && active) {
@@ -190,7 +184,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setTokenState(null)
     setUser(null)
     if (typeof window !== "undefined") {
-      fetch("/api/v1/auth/logout", {
+      fetch(`${API_BASE}/auth/logout`, {
         method: "POST",
         headers: activeToken ? { Authorization: `Bearer ${activeToken}` } : undefined,
         keepalive: true,
@@ -201,18 +195,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!token || !tokenExpiresWithinMs(token, 4 * 60 * 1000)) return
     let active = true
-    fetch("/api/v1/auth/refresh", { method: "POST", cache: "no-store" })
-      .then(async (res) => {
-        if (!res.ok || !active) return
-        const data = (await res.json()) as { access_token?: string; user?: AuthUser }
-        if (data.access_token && data.user && active) {
-          localStorage.setItem("nteis_token", data.access_token)
-          localStorage.setItem("nteis_user", JSON.stringify(data.user))
-          setTokenState(data.access_token)
-          setUser(data.user)
-        }
-      })
-      .catch(() => undefined)
+    tryRefreshSession().then((data) => {
+      if (data?.access_token && data.user && active) {
+        setTokenState(data.access_token)
+        setUser(data.user)
+      }
+    })
     return () => {
       active = false
     }

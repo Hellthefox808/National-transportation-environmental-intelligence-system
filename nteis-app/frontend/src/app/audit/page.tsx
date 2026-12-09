@@ -10,6 +10,7 @@ import {
   listAuditLogs,
   listMyAuditLogs,
 } from "@/lib/api"
+import { formatDateTime, truncate } from "@/lib/utils"
 import { Card } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { DataTable } from "@/components/ui/table"
@@ -115,11 +116,51 @@ export default function AuditAndGovernancePage() {
 
         <DataTable
           columns={[
-            { key: "created_at", header: "Timestamp" },
-            { key: "actor_id", header: "Actor" },
-            { key: "action", header: "Action" },
-            { key: "resource_type", header: "Resource" },
-            { key: "resource_id", header: "Resource ID" },
+            {
+              key: "created_at",
+              header: "Timestamp",
+              render: (v) => (
+                <span className="font-mono text-xs text-spatial-secondary">
+                  {formatDateTime(String(v || ""))}
+                </span>
+              ),
+            },
+            {
+              key: "actor_id",
+              header: "Actor",
+              render: (v) => (
+                <span className="font-medium text-spatial-ink">
+                  {v ? String(v) : "system"}
+                </span>
+              ),
+            },
+            {
+              key: "action",
+              header: "Action",
+              render: (v) => (
+                <Badge variant="default" className="font-mono text-[10px]">
+                  {String(v || "–")}
+                </Badge>
+              ),
+            },
+            {
+              key: "resource_type",
+              header: "Resource",
+              render: (v) => (
+                <span className="text-xs text-spatial-secondary">
+                  {String(v || "–")}
+                </span>
+              ),
+            },
+            {
+              key: "resource_id",
+              header: "Resource ID",
+              render: (v) => (
+                <span className="font-mono text-xs text-spatial-muted">
+                  {v ? truncate(String(v), 18) : "–"}
+                </span>
+              ),
+            },
           ]}
           data={logs}
           loading={loading}

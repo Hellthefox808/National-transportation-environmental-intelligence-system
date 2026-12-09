@@ -148,3 +148,78 @@ export function Textarea({
     </div>
   )
 }
+
+export interface SelectProps
+  extends React.SelectHTMLAttributes<HTMLSelectElement> {
+  label?: string
+  error?: string
+  helperText?: string
+  compact?: boolean
+}
+
+export function Select({
+  className,
+  label,
+  error,
+  helperText,
+  compact = false,
+  id,
+  children,
+  ...props
+}: SelectProps) {
+  const generatedId = React.useId()
+  const selectId = id || generatedId
+  const errorId = `${selectId}-error`
+  const helperId = `${selectId}-helper`
+
+  return (
+    <div className="w-full space-y-1.5">
+      {label && (
+        <label
+          htmlFor={selectId}
+          className="block text-sm font-medium text-spatial-secondary"
+        >
+          {label}
+        </label>
+      )}
+      <div className="relative">
+        <select
+          id={selectId}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={
+            error ? errorId : helperText ? helperId : undefined
+          }
+          className={cn(
+            "block w-full appearance-none rounded-xl border border-black/10 dark:border-white/15 bg-white/75 dark:bg-white/5 pr-9 pl-3.5 text-spatial-ink transition-all duration-micro ease-standard focus:outline-none focus:ring-2 focus:ring-spatial-accent focus:border-transparent",
+            compact ? "min-h-[36px] py-1.5 text-xs" : "min-h-[44px] py-2 text-sm",
+            error && "border-red-500/70 focus:ring-red-500",
+            className,
+          )}
+          {...props}
+        >
+          {children}
+        </select>
+        <svg
+          aria-hidden="true"
+          className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-spatial-muted"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <polyline points="6 9 12 15 18 9" />
+        </svg>
+      </div>
+      {error && (
+        <p id={errorId} className="text-xs font-medium text-red-600 dark:text-red-400">
+          {error}
+        </p>
+      )}
+      {helperText && !error && (
+        <p id={helperId} className="text-xs text-spatial-muted">{helperText}</p>
+      )}
+    </div>
+  )
+}

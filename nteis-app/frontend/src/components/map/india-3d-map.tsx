@@ -16,8 +16,9 @@ import {
 import { useExperience } from "@/contexts/experience-context"
 import { formatNumber } from "@/lib/utils"
 import { Card } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
+import { Badge, ModeBadge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Select } from "@/components/ui/input"
 
 const INDIA_CENTER: [number, number] = [79.5, 22.3]
 
@@ -52,8 +53,13 @@ export function India3DMap({ compact = false }: India3DMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const orbitRafRef = useRef<number | null>(null)
+  const motionModeRef = useRef(motionMode)
   const fetchSeqRef = useRef(0)
   const detailSeqRef = useRef(0)
+
+  useEffect(() => {
+    motionModeRef.current = motionMode
+  }, [motionMode])
 
   const [mode, setMode] = useState<TransportModeFilter>("all")
   const [region, setRegion] = useState<string>("all")
@@ -179,6 +185,14 @@ export function India3DMap({ compact = false }: India3DMapProps) {
             tileSize: 256,
             attribution: "Carto / OpenStreetMap",
           },
+          "carto-basemap-dark": {
+            type: "raster",
+            tiles: [
+              "https://basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}.png",
+            ],
+            tileSize: 256,
+            attribution: "Carto / OpenStreetMap",
+          },
           "india-states": {
             type: "geojson",
             data: emptyCollection,
@@ -209,7 +223,18 @@ export function India3DMap({ compact = false }: India3DMapProps) {
               visibility: "none",
             },
             paint: {
-              "raster-opacity": theme === "dark" ? 0.35 : 0.65,
+              "raster-opacity": 0.65,
+            },
+          },
+          {
+            id: "carto-raster-dark",
+            type: "raster",
+            source: "carto-basemap-dark",
+            layout: {
+              visibility: "none",
+            },
+            paint: {
+              "raster-opacity": 0.55,
             },
           },
           {
@@ -374,6 +399,24 @@ export function India3DMap({ compact = false }: India3DMapProps) {
       setHoveredHub(null)
     })
 
+    map.on("click", "india-hubs-core", (e) => {
+      const feat = e.features?.[0]
+      if (!feat) return
+      const props = feat.properties as unknown as IndiaHubProperties
+      const geom = feat.geometry as { type?: string; coordinates?: [number, number] }
+      if (geom?.type === "Point" && Array.isArray(geom.coordinates)) {
+        map.flyTo({
+          center: geom.coordinates,
+          zoom: Math.max(map.getZoom(), 5.8),
+          pitch: 56,
+          duration: motionModeRef.current === "reduced" ? 0 : 850,
+        })
+      }
+      if (props?.state) {
+        loadStateDetail(String(props.state))
+      }
+    })
+
     const ro = new ResizeObserver(() => {
       map.resize()
     })
@@ -455,9 +498,13 @@ export function India3DMap({ compact = false }: India3DMapProps) {
     map.setLayoutProperty(
       "carto-raster",
       "visibility",
-      showBasemapTiles ? "visible" : "none",
+      showBasemapTiles && theme !== "dark" ? "visible" : "none",
     )
-    map.setPaintProperty("carto-raster", "raster-opacity", theme === "dark" ? 0.35 : 0.65)
+    map.setLayoutProperty(
+      "carto-raster-dark",
+      "visibility",
+      showBasemapTiles && theme === "dark" ? "visible" : "none",
+    )
   }, [mapReady, theme, showBasemapTiles])
 
   // Sync selected state feature-state
@@ -541,6 +588,15 @@ export function India3DMap({ compact = false }: India3DMapProps) {
     [statesData],
   )
 
+  const topStates = useMemo(
+    () =>
+      [...(statesData?.features ?? [])]
+        .map((f) => f.properties)
+        .sort((a, b) => b.total_emissions_kt - a.total_emissions_kt)
+        .slice(0, 5),
+    [statesData],
+  )
+
   return (
     <div className="space-y-4">
       {/* Control Toolbar */}
@@ -571,39 +627,43 @@ export function India3DMap({ compact = false }: India3DMapProps) {
             <label htmlFor="india-region-select" className="text-xs font-semibold uppercase tracking-wider text-spatial-muted">
               Region
             </label>
-            <select
-              id="india-region-select"
-              value={region}
-              onChange={(e) => handleRegionSelect(e.target.value)}
-              className="min-h-[36px] rounded-lg border border-black/10 dark:border-white/15 bg-white/75 dark:bg-white/5 px-2.5 text-xs text-spatial-ink focus:outline-none focus:ring-2 focus:ring-spatial-accent"
-            >
-              {Object.entries(REGION_CAMERAS).map(([key, item]) => (
-                <option key={key} value={key} className="bg-white dark:bg-slate-900">
-                  {item.label}
-                </option>
-              ))}
-            </select>
+            <div className="w-32">
+              <Select
+                id="india-region-select"
+                compact
+                value={region}
+                onChange={(e) => handleRegionSelect(e.target.value)}
+              >
+                {Object.entries(REGION_CAMERAS).map(([key, item]) => (
+                  <option key={key} value={key} className="bg-white dark:bg-slate-900">
+                    {item.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
 
             <label htmlFor="india-state-jump" className="text-xs font-semibold uppercase tracking-wider text-spatial-muted ml-1">
               State
             </label>
-            <select
-              id="india-state-jump"
-              value={selectedState?.state_name ?? ""}
-              onChange={(e) => {
-                if (e.target.value) loadStateDetail(e.target.value)
-              }}
-              className="min-h-[36px] rounded-lg border border-black/10 dark:border-white/15 bg-white/75 dark:bg-white/5 px-2.5 text-xs text-spatial-ink focus:outline-none focus:ring-2 focus:ring-spatial-accent max-w-[175px]"
-            >
-              <option value="" className="bg-white dark:bg-slate-900">
-                Inspect State / UT…
-              </option>
-              {stateNames.map((name) => (
-                <option key={name} value={name} className="bg-white dark:bg-slate-900">
-                  {name}
+            <div className="w-44">
+              <Select
+                id="india-state-jump"
+                compact
+                value={selectedState?.state_name ?? ""}
+                onChange={(e) => {
+                  if (e.target.value) loadStateDetail(e.target.value)
+                }}
+              >
+                <option value="" className="bg-white dark:bg-slate-900">
+                  Inspect State / UT…
                 </option>
-              ))}
-            </select>
+                {stateNames.map((name) => (
+                  <option key={name} value={name} className="bg-white dark:bg-slate-900">
+                    {name}
+                  </option>
+                ))}
+              </Select>
+            </div>
 
             <Button
               variant="outline"
@@ -733,9 +793,23 @@ export function India3DMap({ compact = false }: India3DMapProps) {
                 </div>
               ) : (
                 <p className="text-spatial-secondary mt-1">
-                  Click any extruded state or drag to rotate 3D perspective.
+                  Click any extruded state or hub node to inspect 3D telemetry.
                 </p>
               )}
+            </div>
+          </div>
+
+          {/* Choropleth Extrusion Color Scale Legend */}
+          <div className="pointer-events-none absolute bottom-3 right-3 z-10 rounded-xl material-crystal px-3 py-2 text-[10px] space-y-1">
+            <p className="font-semibold uppercase tracking-wider text-spatial-muted">
+              Intensity (kt CO2e)
+            </p>
+            <div className="h-1.5 w-32 rounded-full bg-gradient-to-r from-[#cbd5e1] via-[#0d9488] to-[#1d4ed8] dark:from-[#1e293b] dark:via-[#0d9488] dark:to-[#1d4ed8]" />
+            <div className="flex justify-between font-mono text-spatial-secondary tabular-nums">
+              <span>0</span>
+              <span>12k</span>
+              <span>25k</span>
+              <span>45k+</span>
             </div>
           </div>
         </Card>
@@ -765,16 +839,36 @@ export function India3DMap({ compact = false }: India3DMapProps) {
                 <p className="text-sm text-spatial-secondary">Loading telemetry…</p>
               ) : (
                 <div className="space-y-3 text-sm">
-                  <div className="p-4 rounded-xl bg-black/[0.03] dark:bg-white/[0.05]">
+                  <div className="p-4 rounded-xl bg-black/[0.03] dark:bg-white/[0.05] space-y-2.5">
                     <p className="text-xs uppercase tracking-wider text-spatial-muted">
                       Total Simulated Emissions
                     </p>
-                    <p className="text-3xl font-semibold text-spatial-ink tabular-nums mt-0.5">
+                    <p className="text-3xl font-semibold text-spatial-ink tabular-nums">
                       {formatNumber(selectedState.total_emissions_kt)}{" "}
                       <span className="text-xs font-mono text-spatial-secondary">
                         kt CO2e
                       </span>
                     </p>
+                    {(() => {
+                      const total = Math.max(selectedState.total_emissions_kt, 1)
+                      const roadPct = Math.round((selectedState.road_emissions_kt / total) * 100)
+                      const aviPct = Math.round((selectedState.aviation_emissions_kt / total) * 100)
+                      const marPct = Math.max(0, 100 - roadPct - aviPct)
+                      return (
+                        <div className="space-y-1">
+                          <div className="h-2 w-full rounded-full bg-black/10 dark:bg-white/10 overflow-hidden flex">
+                            <div className="bg-teal-500 h-full" style={{ width: `${roadPct}%` }} />
+                            <div className="bg-sky-400 h-full" style={{ width: `${aviPct}%` }} />
+                            <div className="bg-amber-500 h-full" style={{ width: `${marPct}%` }} />
+                          </div>
+                          <div className="flex justify-between text-[11px] text-spatial-muted tabular-nums">
+                            <span>Road {roadPct}%</span>
+                            <span>Air {aviPct}%</span>
+                            <span>Sea {marPct}%</span>
+                          </div>
+                        </div>
+                      )
+                    })()}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5">
@@ -822,9 +916,7 @@ export function India3DMap({ compact = false }: India3DMapProps) {
                             <span className="font-medium text-spatial-ink truncate">
                               {hub.name}
                             </span>
-                            <Badge variant="secondary" className="shrink-0 uppercase text-[10px]">
-                              {hub.mode}
-                            </Badge>
+                            <ModeBadge mode={hub.mode} />
                           </div>
                         ))}
                       </div>
@@ -834,7 +926,7 @@ export function India3DMap({ compact = false }: India3DMapProps) {
               )}
             </div>
           ) : (
-            <div className="flex flex-col justify-center items-center text-center py-12">
+            <div className="flex flex-col justify-center items-center text-center py-8">
               <div className="w-12 h-12 rounded-2xl material-ambient flex items-center justify-center text-spatial-accent mb-3">
                 <svg
                   aria-hidden="true"
@@ -854,10 +946,28 @@ export function India3DMap({ compact = false }: India3DMapProps) {
               <h2 className="text-base font-semibold text-spatial-ink mb-1">
                 Select Any Indian State or UT
               </h2>
-              <p className="text-xs text-spatial-secondary max-w-xs">
-                Click an extruded 3D state polygon or use the State dropdown above
-                to inspect Road, Aviation, Maritime estimates and hub corridors.
+              <p className="text-xs text-spatial-secondary max-w-xs mb-4">
+                Click an extruded 3D state polygon or pick a high-corridor state below:
               </p>
+              {topStates.length > 0 && (
+                <div className="w-full space-y-1.5 text-left">
+                  {topStates.map((st) => (
+                    <button
+                      key={st.state_name}
+                      type="button"
+                      onClick={() => loadStateDetail(st.state_name)}
+                      className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] hover:bg-teal-600/10 text-xs transition-colors"
+                    >
+                      <span className="font-medium text-spatial-ink truncate">
+                        {st.state_name}
+                      </span>
+                      <span className="font-mono text-spatial-secondary tabular-nums">
+                        {formatNumber(st.total_emissions_kt)} kt
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

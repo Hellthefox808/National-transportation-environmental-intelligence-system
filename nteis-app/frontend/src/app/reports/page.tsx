@@ -17,9 +17,10 @@ import { useAuth } from "@/contexts/auth-context"
 import { useExperience } from "@/contexts/experience-context"
 import { formatNumber } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
+import { Input, Select } from "@/components/ui/input"
 import { Card } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
+import { Badge, ModeBadge, SeverityBadge } from "@/components/ui/badge"
+import { ModePollutantChart } from "@/components/ui/spatial-charts"
 import { DataTable } from "@/components/ui/table"
 
 export default function ReportsAndAlertsPage() {
@@ -154,17 +155,19 @@ export default function ReportsAndAlertsPage() {
       subtitle="Evidence-based ledger summaries, CSV exports, and non-regulatory prototype threshold checks"
       headerActions={
         <div className="flex items-center gap-2">
-          <select
-            aria-label="Filter report mode"
-            value={modeFilter}
-            onChange={(e) => setModeFilter(e.target.value)}
-            className="min-h-[36px] rounded-lg border border-black/10 dark:border-white/15 bg-white/75 dark:bg-white/5 px-2.5 text-xs text-spatial-ink"
-          >
-            <option value="all">All Modes</option>
-            <option value="road">Road</option>
-            <option value="aviation">Aviation</option>
-            <option value="maritime">Maritime</option>
-          </select>
+          <div className="w-32">
+            <Select
+              aria-label="Filter report mode"
+              compact
+              value={modeFilter}
+              onChange={(e) => setModeFilter(e.target.value)}
+            >
+              <option value="all" className="bg-white dark:bg-slate-900">All Modes</option>
+              <option value="road" className="bg-white dark:bg-slate-900">Road</option>
+              <option value="aviation" className="bg-white dark:bg-slate-900">Aviation</option>
+              <option value="maritime" className="bg-white dark:bg-slate-900">Maritime</option>
+            </Select>
+          </div>
           <Button variant="glass" size="sm" onClick={handleDownloadCsv}>
             Export CSV
           </Button>
@@ -213,6 +216,7 @@ export default function ReportsAndAlertsPage() {
                   </p>
                 </div>
               </div>
+              <ModePollutantChart byMode={report.summary.by_mode} />
               <div>
                 <p className="text-xs font-semibold uppercase tracking-wider text-spatial-muted mb-2">
                   Scientific &amp; Legal Limitations
@@ -240,36 +244,28 @@ export default function ReportsAndAlertsPage() {
           </p>
           <form onSubmit={handleEvaluate} className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label htmlFor="eval-mode" className="text-xs font-medium text-spatial-secondary">
-                  Mode
-                </label>
-                <select
-                  id="eval-mode"
-                  value={evalMode}
-                  onChange={(e) => setEvalMode(e.target.value)}
-                  className="w-full min-h-[40px] rounded-xl border border-black/10 dark:border-white/15 bg-white/75 dark:bg-white/5 px-3 text-sm text-spatial-ink"
-                >
-                  <option value="road">road</option>
-                  <option value="aviation">aviation</option>
-                  <option value="maritime">maritime</option>
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="eval-pollutant" className="text-xs font-medium text-spatial-secondary">
-                  Pollutant
-                </label>
-                <select
-                  id="eval-pollutant"
-                  value={evalPollutant}
-                  onChange={(e) => setEvalPollutant(e.target.value)}
-                  className="w-full min-h-[40px] rounded-xl border border-black/10 dark:border-white/15 bg-white/75 dark:bg-white/5 px-3 text-sm text-spatial-ink"
-                >
-                  <option value="CO2">CO2</option>
-                  <option value="NOx">NOx</option>
-                  <option value="SOx">SOx</option>
-                </select>
-              </div>
+              <Select
+                id="eval-mode"
+                label="Mode"
+                compact
+                value={evalMode}
+                onChange={(e) => setEvalMode(e.target.value)}
+              >
+                <option value="road" className="bg-white dark:bg-slate-900">road</option>
+                <option value="aviation" className="bg-white dark:bg-slate-900">aviation</option>
+                <option value="maritime" className="bg-white dark:bg-slate-900">maritime</option>
+              </Select>
+              <Select
+                id="eval-pollutant"
+                label="Pollutant"
+                compact
+                value={evalPollutant}
+                onChange={(e) => setEvalPollutant(e.target.value)}
+              >
+                <option value="CO2" className="bg-white dark:bg-slate-900">CO2</option>
+                <option value="NOx" className="bg-white dark:bg-slate-900">NOx</option>
+                <option value="SOx" className="bg-white dark:bg-slate-900">SOx</option>
+              </Select>
             </div>
             <Input
               label="Estimated Value (g)"
@@ -302,12 +298,41 @@ export default function ReportsAndAlertsPage() {
           </p>
           <DataTable
             columns={[
-              { key: "rule_code", header: "Rule Code" },
-              { key: "transport_mode", header: "Mode" },
-              { key: "pollutant", header: "Pollutant" },
-              { key: "threshold_value", header: "Threshold" },
+              {
+                key: "rule_code",
+                header: "Rule Code",
+                render: (v) => (
+                  <span className="font-mono text-xs font-semibold text-spatial-accent">
+                    {String(v || "–")}
+                  </span>
+                ),
+              },
+              {
+                key: "transport_mode",
+                header: "Mode",
+                render: (v) => <ModeBadge mode={String(v || "")} />,
+              },
+              {
+                key: "pollutant",
+                header: "Pollutant",
+                render: (v) => (
+                  <span className="font-mono text-xs font-semibold">{String(v || "–")}</span>
+                ),
+              },
+              {
+                key: "threshold_value",
+                header: "Threshold",
+                align: "right",
+                render: (v) => (
+                  <span className="font-mono font-medium">{formatNumber(Number(v))}</span>
+                ),
+              },
               { key: "unit", header: "Unit" },
-              { key: "severity", header: "Severity" },
+              {
+                key: "severity",
+                header: "Severity",
+                render: (v) => <SeverityBadge severity={String(v || "info")} />,
+              },
               { key: "governing_reference", header: "Reference" },
             ]}
             data={rules}
@@ -326,12 +351,50 @@ export default function ReportsAndAlertsPage() {
           </p>
           <DataTable
             columns={[
-              { key: "rule_code", header: "Rule" },
-              { key: "transport_mode", header: "Mode" },
-              { key: "pollutant", header: "Pollutant" },
-              { key: "observed_value", header: "Observed" },
-              { key: "threshold_value", header: "Threshold" },
-              { key: "severity", header: "Severity" },
+              {
+                key: "rule_code",
+                header: "Rule",
+                render: (v) => (
+                  <span className="font-mono text-xs font-semibold text-spatial-accent">
+                    {String(v || "–")}
+                  </span>
+                ),
+              },
+              {
+                key: "transport_mode",
+                header: "Mode",
+                render: (v) => <ModeBadge mode={String(v || "")} />,
+              },
+              {
+                key: "pollutant",
+                header: "Pollutant",
+                render: (v) => (
+                  <span className="font-mono text-xs font-semibold">{String(v || "–")}</span>
+                ),
+              },
+              {
+                key: "observed_value",
+                header: "Observed",
+                align: "right",
+                render: (v) => (
+                  <span className="font-mono font-medium">{formatNumber(Number(v))}</span>
+                ),
+              },
+              {
+                key: "threshold_value",
+                header: "Threshold",
+                align: "right",
+                render: (v) => (
+                  <span className="font-mono text-spatial-secondary">
+                    {formatNumber(Number(v))}
+                  </span>
+                ),
+              },
+              {
+                key: "severity",
+                header: "Severity",
+                render: (v) => <SeverityBadge severity={String(v || "info")} />,
+              },
               { key: "message", header: "Details" },
             ]}
             data={events}

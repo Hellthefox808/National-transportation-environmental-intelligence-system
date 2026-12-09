@@ -36,3 +36,40 @@ export function Badge({
     />
   )
 }
+
+export function ModeBadge({ mode }: { mode: string }) {
+  const normalized = mode.trim().toLowerCase()
+  const dotClass =
+    normalized === "road"
+      ? "bg-teal-500"
+      : normalized === "aviation"
+        ? "bg-sky-400"
+        : normalized === "maritime"
+          ? "bg-amber-500"
+          : "bg-slate-400"
+
+  return (
+    <Badge variant="secondary" className="capitalize gap-1.5">
+      <span aria-hidden="true" className={cn("h-1.5 w-1.5 rounded-full", dotClass)} />
+      {normalized || "unknown"}
+    </Badge>
+  )
+}
+
+export function SeverityBadge({ severity }: { severity: string }) {
+  const normalized = severity.trim().toLowerCase()
+  const variant: BadgeProps["variant"] =
+    normalized === "critical" || normalized === "high"
+      ? "destructive"
+      : normalized === "warning" || normalized === "medium"
+        ? "warning"
+        : normalized === "info" || normalized === "low"
+          ? "default"
+          : "secondary"
+
+  return (
+    <Badge variant={variant} className="uppercase text-[10px]">
+      {normalized || "info"}
+    </Badge>
+  )
+}

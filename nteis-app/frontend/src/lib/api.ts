@@ -1,6 +1,6 @@
 import axios, { AxiosInstance, InternalAxiosRequestConfig } from "axios"
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1"
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api/v1"
 
 export const api: AxiosInstance = axios.create({
   baseURL: API_BASE,
@@ -33,7 +33,7 @@ api.interceptors.request.use((config: InternalAxiosRequestConfig) => {
 
 let inflightRefreshPromise: Promise<{ access_token: string; user: { username: string; role: string } } | null> | null = null
 
-async function tryRefreshSession(): Promise<{ access_token: string; user: { username: string; role: string } } | null> {
+export async function tryRefreshSession(): Promise<{ access_token: string; user: { username: string; role: string } } | null> {
   if (typeof window === "undefined") return null
   if (!inflightRefreshPromise) {
     inflightRefreshPromise = fetch(`${API_BASE}/auth/refresh`, {
@@ -74,6 +74,7 @@ api.interceptors.response.use(
     const requestUrl = String(originalRequest?.url || "")
     const isAuthRequest =
       requestUrl.includes("/auth/token") ||
+      requestUrl.includes("/auth/quick-email") ||
       requestUrl.includes("/auth/supabase/login") ||
       requestUrl.includes("/auth/signup") ||
       requestUrl.includes("/auth/resend") ||
@@ -295,6 +296,7 @@ export interface AuthProvidersStatus {
   supabase_configured: boolean
   supabase_url?: string | null
   local_signup_enabled: boolean
+  quick_email_login?: boolean
   password_policy: {
     min_length: number
     requires_upper_lower_digit: boolean
@@ -487,6 +489,24 @@ export async function loginSupabase(payload: {
   password: string
 }) {
   const response = await api.post("/auth/supabase/login", payload)
+  return response.data
+}
+
+export async function loginWithQuickEmail(email: string): Promise<{
+  access_token: string
+  token_type: string
+  expires_in?: number | null
+  auth_provider: string
+  user: {
+    id?: string
+    sub?: string
+    username: string
+    email?: string
+    role: string
+    provider?: string
+  }
+}> {
+  const response = await api.post("/auth/quick-email", { email })
   return response.data
 }
 

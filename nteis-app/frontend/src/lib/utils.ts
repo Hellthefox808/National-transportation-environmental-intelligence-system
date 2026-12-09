@@ -38,6 +38,19 @@ export function formatRelativeDate(date: string): string {
   return d.toLocaleDateString("en-IN")
 }
 
+export function formatDateTime(value: string | null | undefined): string {
+  if (!value) return "–"
+  const parsed = new Date(value)
+  if (Number.isNaN(parsed.getTime())) return String(value)
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(parsed)
+}
+
 export function truncate(text: string, length: number): string {
   if (text.length <= length) return text
   return `${text.slice(0, length)}…`

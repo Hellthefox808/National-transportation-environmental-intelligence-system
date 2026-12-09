@@ -208,16 +208,25 @@ export function Sidebar({ user, onLogout, onNavigate }: SidebarProps) {
           </span>
         </button>
 
-        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] border border-black/5 dark:border-white/10">
-          <div className="min-w-0">
-            <p className="text-xs font-semibold text-spatial-ink truncate">
-              {user?.username ?? "Guest"}
-            </p>
-            <p className="text-[11px] text-spatial-muted truncate">
-              Session active
-            </p>
+        <div className="flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] border border-black/5 dark:border-white/10">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="relative h-8 w-8 rounded-lg material-crystal flex items-center justify-center text-xs font-semibold text-spatial-accent shrink-0 uppercase">
+              {(user?.username || "G").slice(0, 2)}
+              <span
+                aria-hidden="true"
+                className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900"
+              />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-spatial-ink truncate">
+                {user?.username ?? "Guest"}
+              </p>
+              <p className="text-[11px] text-spatial-muted truncate">
+                Session active
+              </p>
+            </div>
           </div>
-          <Badge variant="secondary" className="text-[10px] shrink-0">
+          <Badge variant="secondary" className="text-[10px] shrink-0 capitalize">
             {user?.role ?? "guest"}
           </Badge>
         </div>
@@ -245,6 +254,7 @@ interface HeaderProps {
   mobileNavOpen?: boolean
   menuButtonRef?: React.RefObject<HTMLButtonElement>
   onOpenMenu?: () => void
+  onOpenQuickJump?: () => void
   actions?: React.ReactNode
 }
 
@@ -254,6 +264,7 @@ export function Header({
   mobileNavOpen = false,
   menuButtonRef,
   onOpenMenu,
+  onOpenQuickJump,
   actions,
 }: HeaderProps) {
   return (
@@ -288,7 +299,26 @@ export function Header({
             )}
           </div>
         </div>
-        {actions && <div className="flex items-center gap-2 shrink-0">{actions}</div>}
+        <div className="flex items-center gap-2 shrink-0">
+          {onOpenQuickJump && (
+            <button
+              type="button"
+              onClick={onOpenQuickJump}
+              aria-label="Open quick navigation palette"
+              className="inline-flex items-center gap-2 min-h-[36px] px-2.5 sm:px-3 rounded-xl material-frosted text-xs text-spatial-secondary hover:text-spatial-ink transition-colors"
+            >
+              <svg aria-hidden="true" className="w-3.5 h-3.5 text-spatial-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <circle cx="11" cy="11" r="7" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <span className="hidden sm:inline">Jump</span>
+              <kbd className="hidden sm:inline font-mono text-[10px] px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/10 text-spatial-muted">
+                Ctrl K
+              </kbd>
+            </button>
+          )}
+          {actions}
+        </div>
       </div>
     </header>
   )
@@ -310,8 +340,13 @@ export function AppShell({
   children,
 }: AppShellProps) {
   const { user, isAuthenticated, isHydrated, logout } = useAuth()
+  const { theme, toggleTheme } = useExperience()
   const router = useRouter()
+  const pathname = usePathname()
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false)
+  const [quickJumpOpen, setQuickJumpOpen] = React.useState(false)
+  const [quickQuery, setQuickQuery] = React.useState("")
+  const quickInputRef = React.useRef<HTMLInputElement | null>(null)
   const drawerRef = React.useRef<HTMLDivElement | null>(null)
   const menuButtonRef = React.useRef<HTMLButtonElement | null>(null)
 
@@ -325,6 +360,35 @@ export function AppShell({
       router.replace("/login")
     }
   }, [isHydrated, isAuthenticated, router])
+
+  React.useEffect(() => {
+    const onShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault()
+        setQuickJumpOpen((prev) => !prev)
+        setQuickQuery("")
+      } else if (e.key === "Escape" && quickJumpOpen) {
+        setQuickJumpOpen(false)
+      }
+    }
+    window.addEventListener("keydown", onShortcut)
+    return () => window.removeEventListener("keydown", onShortcut)
+  }, [quickJumpOpen])
+
+  React.useEffect(() => {
+    if (quickJumpOpen) {
+      window.setTimeout(() => quickInputRef.current?.focus(), 20)
+    }
+  }, [quickJumpOpen])
+
+  const filteredNav = React.useMemo(() => {
+    const q = quickQuery.trim().toLowerCase()
+    if (!q) return NAV_ITEMS
+    return NAV_ITEMS.filter(
+      (item) =>
+        item.name.toLowerCase().includes(q) || item.href.toLowerCase().includes(q),
+    )
+  }, [quickQuery])
 
   React.useEffect(() => {
     if (!mobileNavOpen) return
@@ -411,10 +475,13 @@ export function AppShell({
       <div className="flex-1 flex flex-col lg:pl-64 min-w-0">
         <div
           role="note"
-          className="px-4 sm:px-6 py-2 text-xs font-medium border-b border-amber-500/25 bg-amber-500/10 text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2"
+          className="px-4 sm:px-6 py-2 text-xs font-medium border-b border-amber-500/20 bg-amber-500/10 text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2"
         >
-          <span>{boundaryText}</span>
-          <span className="hidden sm:inline font-mono text-[11px] opacity-80">
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <span aria-hidden="true" className="h-2 w-2 rounded-full bg-amber-500 shrink-0" />
+            <span className="truncate">{boundaryText}</span>
+          </span>
+          <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-amber-500/15 font-mono text-[10px] tracking-wider shrink-0">
             SYNTHETIC BOUNDARY
           </span>
         </div>
@@ -425,6 +492,10 @@ export function AppShell({
           mobileNavOpen={mobileNavOpen}
           menuButtonRef={menuButtonRef}
           onOpenMenu={() => setMobileNavOpen(true)}
+          onOpenQuickJump={() => {
+            setQuickQuery("")
+            setQuickJumpOpen(true)
+          }}
           actions={headerActions}
         />
 
@@ -432,6 +503,96 @@ export function AppShell({
           {children}
         </main>
       </div>
+
+      {quickJumpOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Quick navigation palette"
+          className="fixed inset-0 z-50 flex items-start justify-center pt-20 px-4"
+        >
+          <div
+            className="fixed inset-0 bg-black/45 backdrop-blur-sm"
+            onClick={() => setQuickJumpOpen(false)}
+          />
+          <div className="relative z-10 w-full max-w-md rounded-2xl material-crystal p-4 space-y-3 animate-spatial-enter">
+            <div className="flex items-center gap-2 border-b border-black/10 dark:border-white/10 pb-2.5">
+              <svg aria-hidden="true" className="w-4 h-4 text-spatial-accent shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <circle cx="11" cy="11" r="7" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+              <input
+                ref={quickInputRef}
+                type="text"
+                value={quickQuery}
+                onChange={(e) => setQuickQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && filteredNav.length > 0) {
+                    setQuickJumpOpen(false)
+                    router.push(filteredNav[0].href)
+                  }
+                }}
+                placeholder="Jump to workspace section…"
+                aria-label="Filter navigation destinations"
+                className="w-full bg-transparent text-sm text-spatial-ink placeholder:text-spatial-muted focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => setQuickJumpOpen(false)}
+                className="text-[11px] font-mono px-2 py-0.5 rounded bg-black/5 dark:bg-white/10 text-spatial-muted hover:text-spatial-ink"
+              >
+                ESC
+              </button>
+            </div>
+            <div className="space-y-1 max-h-72 overflow-y-auto">
+              {filteredNav.map((item) => {
+                const isActive = pathname === item.href
+                return (
+                  <button
+                    key={item.href}
+                    type="button"
+                    onClick={() => {
+                      setQuickJumpOpen(false)
+                      router.push(item.href)
+                    }}
+                    className={cn(
+                      "w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm transition-colors text-left",
+                      isActive
+                        ? "bg-teal-600/15 text-spatial-ink font-semibold"
+                        : "text-spatial-secondary hover:text-spatial-ink hover:bg-black/5 dark:hover:bg-white/10",
+                    )}
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <span className="text-spatial-accent">
+                        <NavIcon name={item.icon} />
+                      </span>
+                      <span>{item.name}</span>
+                    </span>
+                    <span className="font-mono text-[11px] text-spatial-muted">
+                      {item.href}
+                    </span>
+                  </button>
+                )
+              })}
+              {filteredNav.length === 0 && (
+                <p className="text-xs text-spatial-muted text-center py-4">
+                  No matching workspace routes.
+                </p>
+              )}
+            </div>
+            <div className="pt-2 border-t border-black/10 dark:border-white/10 flex items-center justify-between text-xs text-spatial-muted">
+              <span>Press Enter to open top match</span>
+              <button
+                type="button"
+                onClick={toggleTheme}
+                className="font-medium text-spatial-accent hover:underline"
+              >
+                Switch to {theme === "light" ? "Dark" : "Light"} Theme
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { AppShell } from "@/components/layout"
 import {
   listStataFiles,
@@ -31,10 +31,42 @@ export default function StataPage() {
   const [backendUnavailable, setBackendUnavailable] = useState(false)
   const [error, setError] = useState("")
 
+  const handleLoadFile = useCallback(
+    async (filename: string) => {
+      setSelectedFile(filename)
+      setError("")
+      setLoadingPreview(true)
+      beginProcessing()
+      try {
+        const [info, prev] = await Promise.all([
+          getStataFileInfo(filename),
+          previewStataFile(filename, 20),
+        ])
+        setFileInfo(info)
+        setPreview(prev)
+      } catch (err: unknown) {
+        const detail =
+          (err as { response?: { data?: { detail?: string } } })?.response?.data
+            ?.detail || "Failed to load file info."
+        setError(detail)
+      } finally {
+        endProcessing()
+        setLoadingPreview(false)
+      }
+    },
+    [beginProcessing, endProcessing],
+  )
+
   useEffect(() => {
     if (!isHydrated || !isAuthenticated) return
     listStataFiles()
-      .then((list) => setFiles(Array.isArray(list) ? list : []))
+      .then((list) => {
+        const safeList = Array.isArray(list) ? list : []
+        setFiles(safeList)
+        if (safeList.length > 0) {
+          handleLoadFile(safeList[0])
+        }
+      })
       .catch((err: unknown) => {
         const status = (err as { response?: { status?: number } })?.response?.status
         if (status === 501) {
@@ -43,30 +75,7 @@ export default function StataPage() {
           setError("Failed to load Stata files.")
         }
       })
-  }, [isAuthenticated, isHydrated])
-
-  const handleLoadFile = async (filename: string) => {
-    setSelectedFile(filename)
-    setError("")
-    setLoadingPreview(true)
-    beginProcessing()
-    try {
-      const [info, prev] = await Promise.all([
-        getStataFileInfo(filename),
-        previewStataFile(filename, 20),
-      ])
-      setFileInfo(info)
-      setPreview(prev)
-    } catch (err: unknown) {
-      const detail =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data
-          ?.detail || "Failed to load file info."
-      setError(detail)
-    } finally {
-      endProcessing()
-      setLoadingPreview(false)
-    }
-  }
+  }, [handleLoadFile, isAuthenticated, isHydrated])
 
   const handleUpload = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
@@ -91,6 +100,10 @@ export default function StataPage() {
         message: `${result.filename} (${result.records} records) ingested.`,
       })
     } catch (err: unknown) {
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 501) {
+        setBackendUnavailable(true)
+      }
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data
           ?.detail || "Upload failed."

@@ -179,6 +179,24 @@ def test_stata_path_traversal_and_extension_blocked():
     info_resp = client.get("/api/v1/stata/files/missing.dta/info", headers=headers)
     assert info_resp.status_code == 404
 
+    files_resp = client.get("/api/v1/stata/files", headers=headers)
+    assert files_resp.status_code == 200
+    assert "nteis_synthetic_transport_2026.dta" in files_resp.json()
+
+    demo_info = client.get(
+        "/api/v1/stata/files/nteis_synthetic_transport_2026.dta/info",
+        headers=headers,
+    )
+    assert demo_info.status_code == 200
+    assert demo_info.json()["observation_count"] >= 6
+
+    demo_prev = client.get(
+        "/api/v1/stata/files/nteis_synthetic_transport_2026.dta/preview?limit=3",
+        headers=headers,
+    )
+    assert demo_prev.status_code == 200
+    assert len(demo_prev.json()["preview"]) == 3
+
     bad_upload = client.post(
         "/api/v1/stata/upload",
         headers=headers,
@@ -1111,7 +1129,167 @@ def test_auth_resend_recover_verify_and_update_password_flows(monkeypatch):
         assert out_resp.status_code == 200
         assert out_resp.json()["logged_out"] is True
         client.cookies.clear()
+
+        # Re-signup with empty identities sets already_registered=True cleanly
+        def _mock_existing_signup(url, headers=None, json=None, timeout=8.0):
+            if "/signup" in url:
+                return _MockResp(
+                    200,
+                    {
+                        "id": supa_uuid,
+                        "email": "existing@example.edu",
+                        "user": {
+                            "id": supa_uuid,
+                            "email": "existing@example.edu",
+                            "identities": [],
+                        },
+                    },
+                )
+            return _MockResp(503, {"msg": "upstream unavailable"})
+
+        monkeypatch.setattr(auth_mod.httpx, "post", _mock_existing_signup)
+        dup_supa = client.post(
+            "/api/v1/auth/signup",
+            json={
+                "email": "existing@example.edu",
+                "password": "NteisSecure2026!",
+                "provider": "supabase",
+            },
+        )
+        assert dup_supa.status_code == 201
+        assert dup_supa.json()["already_registered"] is True
+
+        # Supabase 5xx returns 503 instead of masquerading as 401 invalid password
+        up_err = client.post(
+            "/api/v1/auth/supabase/login",
+            json={"email": "existing@example.edu", "password": "NteisSecure2026!"},
+        )
+        assert up_err.status_code == 503
     finally:
         sec._jwks_cache.clear()
+        auth_mod._auth_attempts.clear()
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_quick_email_login_flow_and_toggle(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    import app.api.v1.auth as auth_mod
+    from app.db.base import Base
+    from app.db.session import get_db
+
+    mem_engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=mem_engine)
+    Base.metadata.create_all(bind=mem_engine)
+
+    def _override_db():
+        db = TestingSessionLocal()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_db
+    auth_mod._auth_attempts.clear()
+    try:
+        prov = client.get("/api/v1/auth/providers")
+        assert prov.status_code == 200
+        assert prov.json()["quick_email_login"] is True
+
+        bad_email = client.post(
+            "/api/v1/auth/quick-email",
+            json={"email": "not-an-email"},
+        )
+        assert bad_email.status_code == 400
+
+        login_resp = client.post(
+            "/api/v1/auth/quick-email",
+            json={"email": "Quick.Tester@Example.COM"},
+        )
+        assert login_resp.status_code == 200
+        ldata = login_resp.json()
+        assert ldata["auth_provider"] == "quick_email"
+        assert ldata["user"]["email"] == "quick.tester@example.com"
+        assert ldata["user"]["role"] == "analyst"
+
+        tok = ldata["access_token"]
+        me_resp = client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert me_resp.status_code == 200
+        assert me_resp.json()["username"] == "quick.tester@example.com"
+        assert me_resp.json()["role"] == "analyst"
+        assert me_resp.json()["provider"] == "quick_email"
+
+        # Baseline synthetic showcase records, alerts, and audit logs are populated
+        seeded_rows = client.get(
+            "/api/v1/emissions/records",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert seeded_rows.status_code == 200
+        assert len(seeded_rows.json()) >= 12
+
+        seeded_alerts = client.get(
+            "/api/v1/alerts/events",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert seeded_alerts.status_code == 200
+        assert len(seeded_alerts.json()) >= 2
+
+        seeded_logs = client.get(
+            "/api/v1/audit/my-logs",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert seeded_logs.status_code == 200
+        assert len(seeded_logs.json()) >= 2
+
+        # Can calculate & persist synthetic records in quick-email session
+        rec = client.post(
+            "/api/v1/emissions/records",
+            headers={"Authorization": f"Bearer {tok}"},
+            json={
+                "transport_mode": "road",
+                "vehicle_category": "passenger car",
+                "fuel_category": "petrol",
+                "distance_km": 100.0,
+                "pollutant": "CO2",
+                "reporting_period": "2026-12",
+                "source_dataset": "synthetic",
+            },
+        )
+        assert rec.status_code == 201
+
+        # Refresh works via HttpOnly cookie
+        ref_resp = client.post("/api/v1/auth/refresh")
+        assert ref_resp.status_code == 200
+        assert ref_resp.json()["auth_provider"] == "quick_email"
+        assert ref_resp.json()["user"]["username"] == "quick.tester@example.com"
+
+        # Disabling QUICK_EMAIL_LOGIN blocks endpoint and revokes quick tokens
+        monkeypatch.setattr(settings, "QUICK_EMAIL_LOGIN", False)
+        prov_off = client.get("/api/v1/auth/providers")
+        assert prov_off.status_code == 200
+        assert prov_off.json()["quick_email_login"] is False
+
+        blocked_login = client.post(
+            "/api/v1/auth/quick-email",
+            json={"email": "another@example.com"},
+        )
+        assert blocked_login.status_code == 403
+
+        revoked_me = client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert revoked_me.status_code == 401
+        client.cookies.clear()
+    finally:
         auth_mod._auth_attempts.clear()
         app.dependency_overrides.pop(get_db, None)

@@ -20,7 +20,7 @@ from app.schemas.emission import (
     EVGridCalculationRequest,
 )
 from app.services.emission_engine import CalculationResult, EmissionEngine
-from app.services.synthetic_data import generate_synthetic_dataset
+from app.services.synthetic_data import generate_synthetic_dataset, seed_user_showcase_data
 
 router = APIRouter()
 logger = logging.getLogger("nteis.api.emissions")
@@ -401,15 +401,33 @@ def summarize_persisted_records(
     tags=["emissions"],
     summary="Generate synthetic prototype dataset",
 )
-async def generate_synthetic(
+def generate_synthetic(
+    db: Session = Depends(get_db),
     current_user=Depends(require_role("analyst")),
 ):
-    """Generate a complete synthetic prototype dataset."""
+    """Generate a synthetic prototype dataset and persist showcase records for the caller."""
     dataset = generate_synthetic_dataset()
     total = sum(len(v) for v in dataset.values())
+    persisted_count = 0
+    owner_uuid = parse_uuid_or_none(current_user.get("sub"))
+    if owner_uuid is not None:
+        try:
+            persisted_count = seed_user_showcase_data(
+                db,
+                owner_uuid,
+                str(current_user.get("username") or owner_uuid),
+                only_if_empty=False,
+            )
+        except Exception as exc:
+            db.rollback()
+            logger.warning(
+                "Synthetic showcase persistence skipped: %s",
+                redact_sensitive_text(str(exc)),
+            )
     return {
         "generated": True,
         "record_count": total,
+        "persisted_count": persisted_count,
         "breakdown": {k: len(v) for k, v in dataset.items()},
         "data": dataset,
         "boundary_notice": (

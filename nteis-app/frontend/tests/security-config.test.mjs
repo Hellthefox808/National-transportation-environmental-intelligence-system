@@ -29,22 +29,36 @@ test("vercel.json enforces security headers and MapLibre-compatible CSP", () => 
   assert.match(csp, /basemaps\.cartocdn\.com/)
 })
 
-test("next.config.js disables X-Powered-By and proxies /api/v1/* safely", async () => {
+test("next.config.js disables X-Powered-By and routes /api/v1/* safely", async () => {
   const nextConfig = require(path.join(frontendRoot, "next.config.js"))
   assert.equal(nextConfig.poweredByHeader, false)
   assert.equal(nextConfig.output, "standalone")
   const prevVercel = process.env.VERCEL
   const prevBackend = process.env.BACKEND_INTERNAL_URL
+  const prevOrigin = process.env.BACKEND_API_ORIGIN
   delete process.env.VERCEL
   delete process.env.BACKEND_INTERNAL_URL
+  delete process.env.BACKEND_API_ORIGIN
   try {
-    const localRewrites = await nextConfig.rewrites()
+    // Default local & Vercel setups delegate /api/v1/* to App Router handler (proxy + Supabase fallback)
+    const defaultRewrites = await nextConfig.rewrites()
+    assert.deepEqual(defaultRewrites, [])
+
+    process.env.BACKEND_INTERNAL_URL = "http://localhost:8000"
+    const internalRewrites = await nextConfig.rewrites()
+    assert.deepEqual(internalRewrites, [])
+
+    process.env.BACKEND_API_ORIGIN = "https://api.example.test/"
+    const explicitOriginRewrites = await nextConfig.rewrites()
     assert.ok(
-      localRewrites.some(
-        (r) => r.source === "/api/v1/:path*" && r.destination.endsWith("/api/v1/:path*"),
+      explicitOriginRewrites.some(
+        (r) =>
+          r.source === "/api/v1/:path*" &&
+          r.destination === "https://api.example.test/api/v1/:path*",
       ),
     )
 
+    delete process.env.BACKEND_API_ORIGIN
     process.env.VERCEL = "1"
     const vercelFallbackRewrites = await nextConfig.rewrites()
     assert.deepEqual(vercelFallbackRewrites, [])
@@ -53,6 +67,8 @@ test("next.config.js disables X-Powered-By and proxies /api/v1/* safely", async 
     else process.env.VERCEL = prevVercel
     if (prevBackend === undefined) delete process.env.BACKEND_INTERNAL_URL
     else process.env.BACKEND_INTERNAL_URL = prevBackend
+    if (prevOrigin === undefined) delete process.env.BACKEND_API_ORIGIN
+    else process.env.BACKEND_API_ORIGIN = prevOrigin
   }
 })
 
@@ -97,6 +113,7 @@ test("auth callback page and serverless verification/recovery routes are wired s
     "utf8",
   )
   for (const endpoint of [
+    "/auth/quick-email",
     "/auth/resend",
     "/auth/recover",
     "/auth/verify",
@@ -111,4 +128,130 @@ test("auth callback page and serverless verification/recovery routes are wired s
   assert.equal(routeSource.includes("resolveSafeCallbackUrl"), true)
   assert.equal(routeSource.includes("recordAuditEvent"), true)
   assert.equal(routeSource.includes("resolveUserProfile"), true)
+  assert.equal(routeSource.includes("tryProxyToBackend"), true)
+  assert.equal(routeSource.includes("verifyQuickEmailJwt"), true)
+})
+
+test("serverless quick-email JWT signs, verifies, separates access/refresh, and honors disable flag", () => {
+  const ts = require("typescript")
+  const vm = require("node:vm")
+  const authPath = path.join(frontendRoot, "src", "lib", "serverless", "auth.ts")
+  const transpiled = ts.transpileModule(fs.readFileSync(authPath, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+
+  const mod = { exports: {} }
+  vm.runInNewContext(transpiled, {
+    require,
+    module: mod,
+    exports: mod.exports,
+    process,
+    Buffer,
+    TextEncoder,
+    TextDecoder,
+    fetch,
+    Headers,
+    Date,
+    Math,
+    Number,
+    String,
+    Array,
+    Set,
+    Map,
+    Error,
+    JSON,
+  })
+
+  const {
+    isQuickEmailLoginEnabled,
+    signQuickEmailJwt,
+    verifyQuickEmailJwt,
+  } = mod.exports
+
+  const prevFlag = process.env.QUICK_EMAIL_LOGIN
+  delete process.env.QUICK_EMAIL_LOGIN
+  try {
+    assert.equal(isQuickEmailLoginEnabled(), true)
+    const accessTok = signQuickEmailJwt("Anyone@Example.COM", "access")
+    const refreshTok = signQuickEmailJwt("Anyone@Example.COM", "refresh")
+
+    const verified = verifyQuickEmailJwt(accessTok, "quick_email")
+    assert.ok(verified)
+    assert.equal(verified.username, "anyone@example.com")
+    assert.equal(verified.role, "analyst")
+    assert.equal(verified.provider, "quick_email")
+
+    // Token-type separation & tamper protection
+    assert.equal(verifyQuickEmailJwt(refreshTok, "quick_email"), null)
+    assert.ok(verifyQuickEmailJwt(refreshTok, "quick_refresh"))
+    assert.equal(verifyQuickEmailJwt(`${accessTok}tamper`, "quick_email"), null)
+
+    process.env.QUICK_EMAIL_LOGIN = "false"
+    assert.equal(isQuickEmailLoginEnabled(), false)
+    assert.equal(verifyQuickEmailJwt(accessTok, "quick_email"), null)
+  } finally {
+    if (prevFlag === undefined) delete process.env.QUICK_EMAIL_LOGIN
+    else process.env.QUICK_EMAIL_LOGIN = prevFlag
+  }
+})
+
+test("serverless showcase baseline builds deterministic multi-modal records and alerts", () => {
+  const ts = require("typescript")
+  const vm = require("node:vm")
+  const domainPath = path.join(frontendRoot, "src", "lib", "serverless", "domain.ts")
+  const indiaStatesJson = JSON.parse(
+    fs.readFileSync(path.join(frontendRoot, "src", "data", "india_states.json"), "utf8"),
+  )
+  const transpiled = ts.transpileModule(fs.readFileSync(domainPath, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+
+  const mod = { exports: {} }
+  vm.runInNewContext(transpiled, {
+    require: (id) => (id === "@/data/india_states.json" ? indiaStatesJson : require(id)),
+    module: mod,
+    exports: mod.exports,
+    process,
+    Buffer,
+    Date,
+    Math,
+    Number,
+    String,
+    Array,
+    Set,
+    Map,
+    Error,
+    JSON,
+  })
+
+  const {
+    buildQuickShowcaseRecords,
+    buildQuickShowcaseAlerts,
+    buildQuickShowcaseAuditLogs,
+    DEMO_STATA_FILENAME,
+    getDemoStataInfo,
+    getDemoStataPreview,
+    summarizeRecords,
+  } = mod.exports
+
+  const records = buildQuickShowcaseRecords("00000000-0000-4000-8000-000000000099", "demo@example.com")
+  assert.equal(records.length, 12)
+  assert.equal(new Set(records.map((r) => r.transport_mode)).size, 3)
+  assert.equal(records.every((r) => r.provenance_class === "ESTIMATED"), true)
+
+  const summary = summarizeRecords(records)
+  assert.equal(summary.total_records, 12)
+  assert.equal(summary.by_mode.length, 3)
+
+  const alerts = buildQuickShowcaseAlerts("demo@example.com")
+  assert.equal(alerts.length, 2)
+
+  const audits = buildQuickShowcaseAuditLogs("00000000-0000-4000-8000-000000000099", "demo@example.com")
+  assert.equal(audits.length, 2)
+
+  assert.equal(DEMO_STATA_FILENAME, "nteis_synthetic_transport_2026.dta")
+  const stataInfo = getDemoStataInfo()
+  assert.equal(stataInfo.variable_count, 8)
+  const stataPrev = getDemoStataPreview(4)
+  assert.equal(stataPrev.row_count, 4)
 })

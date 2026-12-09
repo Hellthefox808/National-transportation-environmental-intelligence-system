@@ -14,6 +14,113 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 
+type CallbackResolution =
+  | {
+      kind: "authenticated"
+      token: string
+      user: { username: string; role: string }
+      isRecovery: boolean
+      toastMessage: string
+    }
+  | {
+      kind: "error"
+      message: string
+    }
+
+const callbackResolutionCache = new Map<string, Promise<CallbackResolution>>()
+
+async function resolveAuthCallbackOnce(
+  rawSearch: string,
+  rawHashWithPrefix: string,
+): Promise<CallbackResolution> {
+  const searchParams = new URLSearchParams(rawSearch)
+  const rawHash = rawHashWithPrefix.startsWith("#")
+    ? rawHashWithPrefix.slice(1)
+    : rawHashWithPrefix
+  const hashParams = new URLSearchParams(rawHash)
+
+  const errorDesc =
+    hashParams.get("error_description") ||
+    searchParams.get("error_description") ||
+    hashParams.get("error") ||
+    searchParams.get("error")
+
+  if (errorDesc) {
+    const decoded = errorDesc.replace(/\+/g, " ")
+    const expired =
+      decoded.toLowerCase().includes("expired") ||
+      decoded.toLowerCase().includes("invalid")
+    return {
+      kind: "error",
+      message: expired
+        ? "This link expired, was replaced by a newer email, or was pre-scanned by your inbox. Try signing in directly or request a fresh confirmation email."
+        : decoded,
+    }
+  }
+
+  const tokenHash = searchParams.get("token_hash")
+  const pkceCode = searchParams.get("code")
+  const queryType = (
+    searchParams.get("type") ||
+    hashParams.get("type") ||
+    "signup"
+  ).toLowerCase()
+  const hashToken = hashParams.get("access_token")
+
+  try {
+    if (tokenHash) {
+      const verified = await verifyEmailOtp({
+        token_hash: tokenHash,
+        type: queryType,
+      })
+      localStorage.setItem("nteis_token", verified.access_token)
+      const userInfo = {
+        username: verified.user?.username || "user",
+        role: verified.user?.role || "viewer",
+      }
+      return {
+        kind: "authenticated",
+        token: verified.access_token,
+        user: userInfo,
+        isRecovery: queryType === "recovery",
+        toastMessage: `Signed in as ${userInfo.username}.`,
+      }
+    }
+
+    if (hashToken) {
+      localStorage.setItem("nteis_token", hashToken)
+      const me = await getMe()
+      const userInfo = { username: me.username, role: me.role }
+      return {
+        kind: "authenticated",
+        token: hashToken,
+        user: userInfo,
+        isRecovery: queryType === "recovery",
+        toastMessage: `Signed in as ${me.username}.`,
+      }
+    }
+
+    if (pkceCode) {
+      return {
+        kind: "error",
+        message:
+          "Verification link completed with PKCE code; click Back to sign in with your email and password.",
+      }
+    }
+
+    return {
+      kind: "error",
+      message: "No active verification token was found in this link.",
+    }
+  } catch (err: unknown) {
+    localStorage.removeItem("nteis_token")
+    const detail =
+      (err as { response?: { data?: { detail?: string } } })?.response?.data
+        ?.detail || "This verification link may have expired or already been used."
+    return { kind: "error", message: detail }
+  }
+}
+
 export default function AuthCallbackPage() {
   const router = useRouter()
   const { login: setAuth } = useAuth()
@@ -30,117 +137,47 @@ export default function AuthCallbackPage() {
 
   useEffect(() => {
     let active = true
+    const rawSearch = window.location.search || ""
+    const rawHash = window.location.hash || ""
+    const cacheKey = `${rawSearch}|${rawHash}`
 
-    async function completeAuthCallback() {
-      const searchParams = new URLSearchParams(window.location.search)
-      const rawHash = window.location.hash.startsWith("#")
-        ? window.location.hash.slice(1)
-        : window.location.hash
-      const hashParams = new URLSearchParams(rawHash)
-
-      // Strip sensitive tokens from browser address bar immediately
-      if (rawHash) {
-        window.history.replaceState({}, document.title, window.location.pathname + window.location.search)
-      }
-
-      const errorDesc =
-        hashParams.get("error_description") ||
-        searchParams.get("error_description") ||
-        hashParams.get("error") ||
-        searchParams.get("error")
-
-        if (errorDesc) {
-        if (!active) return
-        const decoded = errorDesc.replace(/\+/g, " ")
-        const expired =
-          decoded.toLowerCase().includes("expired") ||
-          decoded.toLowerCase().includes("invalid")
-        setStatus("error")
-        setMessage(
-          expired
-            ? "This link expired, was replaced by a newer email, or was pre-scanned by your inbox. Try signing in directly or request a fresh confirmation email."
-            : decoded,
-        )
-        return
-      }
-
-      const tokenHash = searchParams.get("token_hash")
-      const pkceCode = searchParams.get("code")
-      const queryType = (searchParams.get("type") || hashParams.get("type") || "signup").toLowerCase()
-      const hashToken = hashParams.get("access_token")
-
-      try {
-        if (tokenHash) {
-          const verified = await verifyEmailOtp({
-            token_hash: tokenHash,
-            type: queryType,
-          })
-          if (!active) return
-          localStorage.setItem("nteis_token", verified.access_token)
-          const userInfo = {
-            username: verified.user?.username || "user",
-            role: verified.user?.role || "viewer",
-          }
-          setAuth(verified.access_token, userInfo)
-
-          if (queryType === "recovery") {
-            setStatus("recovery")
-            setMessage("Reset link verified. Choose a new password.")
-            return
-          }
-
-          notify({
-            tone: "success",
-            title: "Email confirmed",
-            message: `Signed in as ${userInfo.username}.`,
-          })
-          router.replace("/dashboard")
-          return
-        }
-
-        if (hashToken) {
-          localStorage.setItem("nteis_token", hashToken)
-          const me = await getMe()
-          if (!active) return
-          setAuth(hashToken, { username: me.username, role: me.role })
-
-          if (queryType === "recovery") {
-            setStatus("recovery")
-            setMessage("Reset link verified. Choose a new password.")
-            return
-          }
-
-          notify({
-            tone: "success",
-            title: "Email confirmed",
-            message: `Signed in as ${me.username}.`,
-          })
-          router.replace("/dashboard")
-          return
-        }
-
-        if (pkceCode) {
-          setStatus("error")
-          setMessage(
-            "Verification link completed with PKCE code; click Back to sign in with your email and password.",
-          )
-          return
-        }
-
-        setStatus("error")
-        setMessage("No active verification token was found in this link.")
-      } catch (err: unknown) {
-        if (!active) return
-        localStorage.removeItem("nteis_token")
-        const detail =
-          (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-          "This verification link may have expired or already been used."
-        setStatus("error")
-        setMessage(detail)
-      }
+    // Strip sensitive tokens from browser address bar immediately while preserving
+    // the deduplicated resolution promise across React StrictMode double-mounts.
+    if (rawHash) {
+      window.history.replaceState(
+        {},
+        document.title,
+        window.location.pathname + rawSearch,
+      )
     }
 
-    completeAuthCallback()
+    let pending = callbackResolutionCache.get(cacheKey)
+    if (!pending) {
+      pending = resolveAuthCallbackOnce(rawSearch, rawHash)
+      callbackResolutionCache.set(cacheKey, pending)
+    }
+
+    pending.then((result) => {
+      if (!active) return
+      if (result.kind === "error") {
+        setStatus("error")
+        setMessage(result.message)
+        return
+      }
+      setAuth(result.token, result.user)
+      if (result.isRecovery) {
+        setStatus("recovery")
+        setMessage("Reset link verified. Choose a new password.")
+        return
+      }
+      notify({
+        tone: "success",
+        title: "Email confirmed",
+        message: result.toastMessage,
+      })
+      router.replace("/dashboard")
+    })
+
     return () => {
       active = false
     }

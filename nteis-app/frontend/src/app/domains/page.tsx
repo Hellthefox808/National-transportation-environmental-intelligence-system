@@ -9,8 +9,9 @@ import {
   listEmissionRecords,
   listIndicators,
 } from "@/lib/api"
+import { formatNumber } from "@/lib/utils"
 import { Card } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
+import { Badge, ModeBadge } from "@/components/ui/badge"
 import { DataTable } from "@/components/ui/table"
 
 type DomainKey = "road" | "aviation" | "maritime"
@@ -117,8 +118,16 @@ export default function DomainsPage() {
 
       <Card material="crystal" className="mb-6">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
-          <h2 className="text-lg font-semibold text-spatial-ink">{meta.title}</h2>
-          <Badge variant="warning">SYNTHETIC · ESTIMATED</Badge>
+          <div className="flex items-center gap-2.5">
+            <ModeBadge mode={domain} />
+            <h2 className="text-lg font-semibold text-spatial-ink">{meta.title}</h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge variant="secondary" className="font-mono text-[10px]">
+              {indicators.length} Indicators
+            </Badge>
+            <Badge variant="warning">SYNTHETIC · ESTIMATED</Badge>
+          </div>
         </div>
         <p className="text-sm text-spatial-secondary mb-3">{meta.scope}</p>
         <ul className="list-disc pl-5 text-xs text-spatial-muted space-y-1">
@@ -138,9 +147,25 @@ export default function DomainsPage() {
           </p>
           <DataTable
             columns={[
-              { key: "indicator_id", header: "ID" },
+              {
+                key: "indicator_id",
+                header: "ID",
+                render: (v) => (
+                  <span className="font-mono text-xs font-semibold text-spatial-accent">
+                    {String(v || "–")}
+                  </span>
+                ),
+              },
               { key: "indicator_name", header: "Indicator" },
-              { key: "physical_unit", header: "Unit" },
+              {
+                key: "physical_unit",
+                header: "Unit",
+                render: (v) => (
+                  <Badge variant="secondary" className="font-mono text-[10px]">
+                    {String(v || "–")}
+                  </Badge>
+                ),
+              },
               { key: "methodology", header: "Methodology" },
               { key: "known_limitations", header: "Limitations" },
             ]}
@@ -160,13 +185,61 @@ export default function DomainsPage() {
           </p>
           <DataTable
             columns={[
-              { key: "vehicle_category", header: "Category" },
-              { key: "fuel_category", header: "Fuel" },
-              { key: "distance_km", header: "Distance (km)" },
-              { key: "pollutant", header: "Pollutant" },
-              { key: "emission_value", header: "Value" },
+              {
+                key: "vehicle_category",
+                header: "Category",
+                render: (v) => (
+                  <span className="capitalize">
+                    {v ? String(v) : "–"}
+                  </span>
+                ),
+              },
+              {
+                key: "fuel_category",
+                header: "Fuel",
+                render: (v) => (
+                  <span className="capitalize">
+                    {v ? String(v).replace(/_/g, " ") : "–"}
+                  </span>
+                ),
+              },
+              {
+                key: "distance_km",
+                header: "Distance (km)",
+                align: "right",
+                render: (v) => (
+                  <span className="font-mono">
+                    {v != null ? formatNumber(Number(v)) : "–"}
+                  </span>
+                ),
+              },
+              {
+                key: "pollutant",
+                header: "Pollutant",
+                render: (v) => (
+                  <span className="font-mono text-xs font-semibold">{String(v || "–")}</span>
+                ),
+              },
+              {
+                key: "emission_value",
+                header: "Value",
+                align: "right",
+                render: (v) => (
+                  <span className="font-mono font-medium">
+                    {formatNumber(Number(v))}
+                  </span>
+                ),
+              },
               { key: "emission_unit", header: "Unit" },
-              { key: "provenance_class", header: "Provenance" },
+              {
+                key: "provenance_class",
+                header: "Provenance",
+                render: (v) => (
+                  <Badge variant="warning" className="text-[10px]">
+                    {String(v || "ESTIMATED")}
+                  </Badge>
+                ),
+              },
             ]}
             data={records}
             loading={loading}

@@ -7,10 +7,12 @@ const nextConfig = {
     root: __dirname,
   },
   async rewrites() {
-    const explicitBackend =
-      process.env.BACKEND_INTERNAL_URL || process.env.BACKEND_API_ORIGIN
-    if (explicitBackend) {
-      const normalized = explicitBackend.replace(/\/+$/, "")
+    // Only use edge-level Next.js rewrites when explicitly requested via BACKEND_API_ORIGIN.
+    // Otherwise /api/v1/* routes through src/app/api/v1/[...path]/route.ts, which proxies to
+    // BACKEND_INTERNAL_URL when reachable and falls back cleanly to Supabase serverless.
+    const apiOrigin = process.env.BACKEND_API_ORIGIN
+    if (apiOrigin) {
+      const normalized = apiOrigin.replace(/\/+$/, "")
       return [
         {
           source: "/api/v1/:path*",
@@ -18,16 +20,7 @@ const nextConfig = {
         },
       ]
     }
-    // In Vercel serverless deployments without an external FastAPI URL, route /api/v1/* natively.
-    if (process.env.VERCEL === "1" || process.env.VERCEL === "true") {
-      return []
-    }
-    return [
-      {
-        source: "/api/v1/:path*",
-        destination: "http://localhost:8000/api/v1/:path*",
-      },
-    ]
+    return []
   },
 }
 

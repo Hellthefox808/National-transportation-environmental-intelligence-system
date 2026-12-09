@@ -12,17 +12,20 @@ import {
   EmissionSummaryResponse,
   generateSyntheticDataset,
   getEmissionSummary,
+  getIndiaStatesGeoJSON,
   healthCheck,
   HealthStatus,
+  IndiaStateProperties,
   listEmissionFactors,
   listEmissionRecords,
 } from "@/lib/api"
 import { useExperience } from "@/contexts/experience-context"
 import { formatNumber } from "@/lib/utils"
 import { Card } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
+import { Badge, ModeBadge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { ModePollutantChart, TopStatesBarChart } from "@/components/ui/spatial-charts"
 import { DataTable } from "@/components/ui/table"
 
 const India3DMap = dynamic(
@@ -58,6 +61,7 @@ export default function DashboardPage() {
     maritime: number
   } | null>(null)
   const [factors, setFactors] = useState<EmissionFactorRow[]>([])
+  const [indiaStates, setIndiaStates] = useState<IndiaStateProperties[]>([])
   const [health, setHealth] = useState<HealthStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [generatingSample, setGeneratingSample] = useState(false)
@@ -72,17 +76,23 @@ export default function DashboardPage() {
       setLoadError("")
       beginProcessing()
       try {
-        const [recordsData, summaryData, factorsData, healthData] =
+        const [recordsData, summaryData, factorsData, healthData, statesData] =
           await Promise.all([
             listEmissionRecords({ limit: 50 }).catch(() => []),
             getEmissionSummary().catch(() => null),
             listEmissionFactors(),
             healthCheck(),
+            getIndiaStatesGeoJSON("all").catch(() => null),
           ])
         setRecords(Array.isArray(recordsData) ? recordsData : [])
         setSummary(summaryData)
         setFactors(Array.isArray(factorsData) ? factorsData : [])
         setHealth(healthData)
+        setIndiaStates(
+          statesData?.features
+            ? statesData.features.map((f) => f.properties)
+            : [],
+        )
         if (announce) {
           notify({
             tone: "success",
@@ -128,10 +138,11 @@ export default function DashboardPage() {
     try {
       const synthetic = await generateSyntheticDataset()
       setSampleStats(synthetic.breakdown)
+      await loadTelemetry(false)
       notify({
-        tone: "info",
-        title: "Synthetic Sample Generated",
-        message: `${synthetic.record_count} simulated records computed in memory (not persisted).`,
+        tone: "success",
+        title: "Synthetic Sample Loaded",
+        message: `${synthetic.persisted_count || synthetic.record_count} simulated records added to your ledger.`,
       })
     } catch {
       notify({
@@ -177,6 +188,8 @@ export default function DashboardPage() {
       label: "Road Ledger Records",
       value: modeCounts.road,
       tag: summary ? "PERSISTED · ESTIMATED" : "SYNTHETIC",
+      dot: "bg-teal-500",
+      barColor: "bg-teal-500",
       share:
         totalPersisted > 0
           ? Math.round((modeCounts.road / totalPersisted) * 100)
@@ -186,6 +199,8 @@ export default function DashboardPage() {
       label: "Aviation Ledger Records",
       value: modeCounts.aviation,
       tag: summary ? "PERSISTED · ESTIMATED" : "SYNTHETIC",
+      dot: "bg-sky-400",
+      barColor: "bg-sky-400",
       share:
         totalPersisted > 0
           ? Math.round((modeCounts.aviation / totalPersisted) * 100)
@@ -195,6 +210,8 @@ export default function DashboardPage() {
       label: "Maritime Ledger Records",
       value: modeCounts.maritime,
       tag: summary ? "PERSISTED · ESTIMATED" : "SYNTHETIC",
+      dot: "bg-amber-500",
+      barColor: "bg-amber-500",
       share:
         totalPersisted > 0
           ? Math.round((modeCounts.maritime / totalPersisted) * 100)
@@ -204,6 +221,8 @@ export default function DashboardPage() {
       label: "Emission Factors",
       value: factors.length || null,
       tag: "VERSIONED",
+      dot: "bg-emerald-500",
+      barColor: "bg-emerald-500",
       share: null,
     },
   ]
@@ -246,6 +265,55 @@ export default function DashboardPage() {
         </div>
       )}
 
+      {/* Quick Workflow Launchpad */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
+        {[
+          {
+            href: "/calculator",
+            title: "Emission Calculator",
+            desc: "Compute & save estimates",
+            accent: "text-teal-600 dark:text-teal-400",
+          },
+          {
+            href: "/india-map",
+            title: "India 3D Twin",
+            desc: "36 states & corridor hubs",
+            accent: "text-sky-600 dark:text-sky-400",
+          },
+          {
+            href: "/domains",
+            title: "Domain Registry",
+            desc: "Road, aviation & maritime",
+            accent: "text-amber-600 dark:text-amber-400",
+          },
+          {
+            href: "/reports",
+            title: "Reports & Alerts",
+            desc: "CSV/JSON export & rules",
+            accent: "text-emerald-600 dark:text-emerald-400",
+          },
+        ].map((item) => (
+          <Link
+            key={item.href}
+            href={item.href}
+            className="group rounded-2xl material-ambient px-4 py-3 flex items-center justify-between gap-3 hover:material-crystal hover:-translate-y-0.5 transition-all duration-micro"
+          >
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-spatial-ink truncate group-hover:text-spatial-accent transition-colors">
+                {item.title}
+              </p>
+              <p className="text-xs text-spatial-muted truncate">{item.desc}</p>
+            </div>
+            <span
+              aria-hidden="true"
+              className={`text-sm font-semibold transition-transform group-hover:translate-x-0.5 ${item.accent}`}
+            >
+              →
+            </span>
+          </Link>
+        ))}
+      </div>
+
       {/* KPI Telemetry Strip */}
       <section
         ref={kpiSectionRef}
@@ -260,17 +328,22 @@ export default function DashboardPage() {
           >
             <Card material="frosted" hover tilt className="h-full">
               <div className="flex items-center justify-between gap-2 mb-3">
-                <p className="text-xs font-semibold uppercase tracking-wider text-spatial-secondary">
-                  {stat.label}
+                <p className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-spatial-secondary">
+                  <span aria-hidden="true" className={`h-2 w-2 rounded-full ${stat.dot}`} />
+                  <span>{stat.label}</span>
                 </p>
                 <Badge variant="secondary" className="font-mono text-[10px]">
                   {stat.tag}
                 </Badge>
               </div>
-              <p className="text-3xl font-semibold tracking-tight text-spatial-ink tabular-nums">
-                {loading ? "–" : stat.value !== null ? formatNumber(stat.value) : "0"}
-              </p>
-              {stat.share !== null && (
+              {loading ? (
+                <div className="h-9 w-24 rounded-lg spatial-skeleton" />
+              ) : (
+                <p className="text-3xl font-semibold tracking-tight text-spatial-ink tabular-nums">
+                  {stat.value !== null ? formatNumber(stat.value) : "0"}
+                </p>
+              )}
+              {stat.share !== null ? (
                 <div className="mt-3 space-y-1.5">
                   <div className="flex justify-between text-[11px] text-spatial-muted tabular-nums">
                     <span>Mode share</span>
@@ -278,11 +351,17 @@ export default function DashboardPage() {
                   </div>
                   <div className="h-1.5 w-full rounded-full bg-black/5 dark:bg-white/10 overflow-hidden">
                     <div
-                      className="h-full rounded-full bg-spatial-accent transition-all duration-spatial ease-spatial"
+                      className={`h-full rounded-full ${stat.barColor} transition-all duration-spatial ease-spatial`}
                       style={{ width: `${stat.share}%` }}
                     />
                   </div>
                 </div>
+              ) : (
+                <p className="mt-3 text-[11px] text-spatial-muted">
+                  {stat.label === "Emission Factors"
+                    ? "Active deterministic reference factors"
+                    : "Run Simulate Sample or save calculations"}
+                </p>
               )}
             </Card>
           </div>
@@ -310,11 +389,46 @@ export default function DashboardPage() {
           </div>
           <DataTable
             columns={[
-              { key: "transport_mode", header: "Mode" },
-              { key: "pollutant", header: "Pollutant" },
-              { key: "emission_value", header: "Value" },
-              { key: "emission_unit", header: "Unit" },
-              { key: "provenance_class", header: "Provenance" },
+              {
+                key: "transport_mode",
+                header: "Mode",
+                render: (v) => <ModeBadge mode={String(v || "")} />,
+              },
+              {
+                key: "pollutant",
+                header: "Pollutant",
+                render: (v) => (
+                  <span className="font-mono text-xs font-semibold text-spatial-ink">
+                    {String(v || "–")}
+                  </span>
+                ),
+              },
+              {
+                key: "emission_value",
+                header: "Value",
+                align: "right",
+                render: (v) => (
+                  <span className="font-mono font-medium text-spatial-ink">
+                    {formatNumber(Number(v))}
+                  </span>
+                ),
+              },
+              {
+                key: "emission_unit",
+                header: "Unit",
+                render: (v) => (
+                  <span className="text-xs text-spatial-muted">{String(v || "–")}</span>
+                ),
+              },
+              {
+                key: "provenance_class",
+                header: "Provenance",
+                render: (v) => (
+                  <Badge variant="warning" className="text-[10px]">
+                    {String(v || "ESTIMATED")}
+                  </Badge>
+                ),
+              },
               { key: "reporting_period", header: "Period" },
             ]}
             data={records}
@@ -331,43 +445,80 @@ export default function DashboardPage() {
           <p className="text-xs text-spatial-secondary mb-4">
             CO2 (GHG) and local pollutants (NOx, PM, SOx, HC, CO) are never combined
           </p>
-          {modeComparisonRows.length === 0 ? (
-            <p className="text-sm text-spatial-muted py-6 text-center border border-dashed border-black/10 dark:border-white/10 rounded-xl">
-              Persist calculations to view mode-separated GHG and local pollutant totals.
-            </p>
-          ) : (
-            <div className="space-y-3">
-              {modeComparisonRows.map((m) => (
-                <div
-                  key={m.transport_mode}
-                  className="p-3.5 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] space-y-1.5"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-sm capitalize text-spatial-ink">
-                      {m.transport_mode}
-                    </span>
-                    <Badge variant="warning" className="text-[10px]">
-                      {m.provenance_classes.join(", ")}
-                    </Badge>
+          <div className="space-y-4">
+            {modeComparisonRows.length === 0 ? (
+              <p className="text-sm text-spatial-muted py-5 px-4 text-center border border-dashed border-black/10 dark:border-white/10 rounded-xl">
+                Persist calculations to view mode-separated GHG and local pollutant totals.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {modeComparisonRows.map((m) => (
+                  <div
+                    key={m.transport_mode}
+                    className="p-3.5 rounded-xl bg-black/[0.03] dark:bg-white/[0.04] space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between">
+                      <ModeBadge mode={m.transport_mode} />
+                      <Badge variant="warning" className="text-[10px]">
+                        {m.provenance_classes.join(", ")}
+                      </Badge>
+                    </div>
+                    <div className="flex justify-between text-xs text-spatial-secondary tabular-nums">
+                      <span>GHG (CO2)</span>
+                      <span className="font-mono text-spatial-ink">
+                        {formatNumber(m.ghg_total_g)} g
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-xs text-spatial-secondary tabular-nums">
+                      <span>Local Air Pollutants</span>
+                      <span className="font-mono text-spatial-ink">
+                        {formatNumber(m.local_air_pollutant_total_g)} g
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex justify-between text-xs text-spatial-secondary tabular-nums">
-                    <span>GHG (CO2)</span>
-                    <span className="font-mono text-spatial-ink">
-                      {formatNumber(m.ghg_total_g)} g
-                    </span>
-                  </div>
-                  <div className="flex justify-between text-xs text-spatial-secondary tabular-nums">
-                    <span>Local Air Pollutants</span>
-                    <span className="font-mono text-spatial-ink">
-                      {formatNumber(m.local_air_pollutant_total_g)} g
-                    </span>
-                  </div>
+                ))}
+              </div>
+            )}
+
+            {indiaStates.length > 0 && (
+              <div className="pt-3 border-t border-black/5 dark:border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-spatial-muted">
+                    Top Corridor States (kt CO2e)
+                  </p>
+                  <Link
+                    href="/india-map"
+                    className="text-xs font-medium text-spatial-accent hover:underline"
+                  >
+                    3D Map →
+                  </Link>
                 </div>
-              ))}
-            </div>
-          )}
+                <TopStatesBarChart states={indiaStates} limit={5} />
+              </div>
+            )}
+          </div>
         </Card>
       </div>
+
+      {/* Mode Comparison SVG Charts (GHG vs Local Pollutants strictly separated) */}
+      <section aria-label="Mode Emissions Comparison Charts" className="mb-6">
+        <Card material="frosted">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h2 className="text-lg font-semibold text-spatial-ink">
+                Multi-Modal Inventory Charts
+              </h2>
+              <p className="text-xs text-spatial-secondary">
+                Separate climate (CO2) and local air quality (NOx, SOx, PM) distributions across modes
+              </p>
+            </div>
+            <Badge variant="secondary" className="font-mono text-[10px]">
+              ESTIMATED · NON-COMPOSITE
+            </Badge>
+          </div>
+          <ModePollutantChart byMode={modeComparisonRows} />
+        </Card>
+      </section>
 
       {/* Main Grid: Registry + System Health */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-6">
@@ -393,11 +544,46 @@ export default function DashboardPage() {
 
           <DataTable
             columns={[
-              { key: "transport_mode", header: "Mode" },
-              { key: "fuel_category", header: "Fuel" },
-              { key: "pollutant", header: "Pollutant" },
-              { key: "value", header: "Value" },
-              { key: "unit", header: "Unit" },
+              {
+                key: "transport_mode",
+                header: "Mode",
+                render: (v) => <ModeBadge mode={String(v || "")} />,
+              },
+              {
+                key: "fuel_category",
+                header: "Fuel",
+                render: (v) => (
+                  <span className="capitalize text-spatial-ink">
+                    {String(v || "–").replace(/_/g, " ")}
+                  </span>
+                ),
+              },
+              {
+                key: "pollutant",
+                header: "Pollutant",
+                render: (v) => (
+                  <span className="font-mono text-xs font-semibold text-spatial-ink">
+                    {String(v || "–")}
+                  </span>
+                ),
+              },
+              {
+                key: "value",
+                header: "Value",
+                align: "right",
+                render: (v) => (
+                  <span className="font-mono font-medium text-spatial-ink">
+                    {formatNumber(Number(v))}
+                  </span>
+                ),
+              },
+              {
+                key: "unit",
+                header: "Unit",
+                render: (v) => (
+                  <span className="text-xs text-spatial-muted">{String(v || "–")}</span>
+                ),
+              },
             ]}
             data={filteredFactors}
             loading={loading}
