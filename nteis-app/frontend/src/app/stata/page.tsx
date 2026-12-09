@@ -11,6 +11,7 @@ import {
   StataPreviewResponse,
 } from "@/lib/api"
 import { useExperience } from "@/contexts/experience-context"
+import { useAuth } from "@/contexts/auth-context"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card } from "@/components/ui/card"
@@ -19,6 +20,7 @@ import { formatNumber } from "@/lib/utils"
 import { DataTable } from "@/components/ui/table"
 
 export default function StataPage() {
+  const { isAuthenticated, isHydrated } = useAuth()
   const { beginProcessing, endProcessing, notify } = useExperience()
   const [files, setFiles] = useState<string[]>([])
   const [selectedFile, setSelectedFile] = useState<string | null>(null)
@@ -30,6 +32,7 @@ export default function StataPage() {
   const [error, setError] = useState("")
 
   useEffect(() => {
+    if (!isHydrated || !isAuthenticated) return
     listStataFiles()
       .then((list) => setFiles(Array.isArray(list) ? list : []))
       .catch((err: unknown) => {
@@ -40,7 +43,7 @@ export default function StataPage() {
           setError("Failed to load Stata files.")
         }
       })
-  }, [])
+  }, [isAuthenticated, isHydrated])
 
   const handleLoadFile = async (filename: string) => {
     setSelectedFile(filename)

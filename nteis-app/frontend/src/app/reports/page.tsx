@@ -23,7 +23,7 @@ import { Badge } from "@/components/ui/badge"
 import { DataTable } from "@/components/ui/table"
 
 export default function ReportsAndAlertsPage() {
-  const { user } = useAuth()
+  const { user, isAuthenticated, isHydrated } = useAuth()
   const { beginProcessing, endProcessing, notify } = useExperience()
   const [report, setReport] = useState<ReportSummaryResponse | null>(null)
   const [rules, setRules] = useState<AlertRuleRow[]>([])
@@ -58,8 +58,9 @@ export default function ReportsAndAlertsPage() {
   }, [modeFilter])
 
   useEffect(() => {
+    if (!isHydrated || !isAuthenticated) return
     loadData()
-  }, [loadData])
+  }, [isAuthenticated, isHydrated, loadData])
 
   const handleDownloadCsv = async () => {
     beginProcessing()

@@ -47,7 +47,7 @@ interface EmissionFactorRow extends Record<string, unknown> {
 }
 
 export default function DashboardPage() {
-  const { user } = useAuth()
+  const { user, isAuthenticated, isHydrated } = useAuth()
   const { motionMode, beginProcessing, endProcessing, notify } = useExperience()
   const kpiSectionRef = useRef<HTMLElement | null>(null)
   const [records, setRecords] = useState<EmissionRecordRow[]>([])
@@ -103,8 +103,9 @@ export default function DashboardPage() {
   )
 
   useEffect(() => {
+    if (!isHydrated || !isAuthenticated) return
     loadTelemetry(false)
-  }, [loadTelemetry])
+  }, [isAuthenticated, isHydrated, loadTelemetry])
 
   useEffect(() => {
     if (!kpiSectionRef.current || motionMode === "reduced") return
