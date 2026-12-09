@@ -41,6 +41,7 @@ export default function LoginPage() {
   const [confirmPassword, setConfirmPassword] = useState("")
 
   const [error, setError] = useState("")
+  const [fieldError, setFieldError] = useState<"password" | "confirm" | "email" | null>(null)
   const [infoNotice, setInfoNotice] = useState("")
   const [pendingConfirmEmail, setPendingConfirmEmail] = useState("")
   const [resending, setResending] = useState(false)
@@ -49,6 +50,7 @@ export default function LoginPage() {
 
   const stageRef = useRef<HTMLDivElement | null>(null)
   const prismRef = useRef<HTMLDivElement | null>(null)
+  const submitLockRef = useRef(false)
 
   const { login: setAuth, isAuthenticated, isHydrated } = useAuth()
   const { theme, toggleTheme, motionMode, beginProcessing, endProcessing, notify } =
@@ -56,20 +58,30 @@ export default function LoginPage() {
   const router = useRouter()
 
   useEffect(() => {
-    const rawHash = window.location.hash || ""
-    const rawSearch = window.location.search || ""
-    if (
-      rawHash.includes("access_token=") ||
-      rawHash.includes("error_description=") ||
-      rawSearch.includes("token_hash=") ||
-      rawSearch.includes("code=")
-    ) {
-      router.replace(`/auth/callback${rawSearch}${rawHash}`)
-      return
+    const forwardIfAuthCallback = () => {
+      const rawHash = window.location.hash || ""
+      const rawSearch = window.location.search || ""
+      if (
+        rawHash.includes("access_token=") ||
+        rawHash.includes("error=") ||
+        rawHash.includes("error_description=") ||
+        rawSearch.includes("token_hash=") ||
+        rawSearch.includes("code=") ||
+        rawSearch.includes("error=") ||
+        rawSearch.includes("error_description=")
+      ) {
+        router.replace(`/auth/callback${rawSearch}${rawHash}`)
+        return true
+      }
+      return false
     }
+
+    if (forwardIfAuthCallback()) return
+    window.addEventListener("hashchange", forwardIfAuthCallback)
     if (isHydrated && isAuthenticated) {
       router.replace("/dashboard")
     }
+    return () => window.removeEventListener("hashchange", forwardIfAuthCallback)
   }, [isAuthenticated, isHydrated, router])
 
   useEffect(() => {
@@ -145,8 +157,12 @@ export default function LoginPage() {
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (submitLockRef.current) return
+    submitLockRef.current = true
     setError("")
+    setFieldError(null)
     setInfoNotice("")
+    setPendingConfirmEmail("")
     setIsLoading(true)
     beginProcessing()
 
@@ -209,6 +225,7 @@ export default function LoginPage() {
         message: detail,
       })
     } finally {
+      submitLockRef.current = false
       endProcessing()
       setIsLoading(false)
     }
@@ -216,20 +233,30 @@ export default function LoginPage() {
 
   const handleSignUp = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (submitLockRef.current) return
     setError("")
+    setFieldError(null)
     setInfoNotice("")
 
     if (signupPassword !== confirmPassword) {
+      setFieldError("confirm")
       setError("Passwords do not match.")
       return
     }
-    if (signupPassword.length < 12) {
+    const strongPw =
+      signupPassword.length >= 12 &&
+      /[a-z]/.test(signupPassword) &&
+      /[A-Z]/.test(signupPassword) &&
+      /[0-9]/.test(signupPassword)
+    if (!strongPw) {
+      setFieldError("password")
       setError(
         "Use at least 12 characters with uppercase, lowercase, and a number.",
       )
       return
     }
 
+    submitLockRef.current = true
     setIsLoading(true)
     beginProcessing()
     try {
@@ -284,6 +311,7 @@ export default function LoginPage() {
         message: detail,
       })
     } finally {
+      submitLockRef.current = false
       endProcessing()
       setIsLoading(false)
     }
@@ -291,7 +319,8 @@ export default function LoginPage() {
 
   const handleResendConfirmation = async () => {
     const emailTarget = (pendingConfirmEmail || identifier).trim()
-    if (!emailTarget) return
+    if (!emailTarget || submitLockRef.current) return
+    submitLockRef.current = true
     setResending(true)
     setError("")
     try {
@@ -309,14 +338,19 @@ export default function LoginPage() {
       const detail = extractDetail(err, "Unable to resend confirmation email.")
       setError(detail)
     } finally {
+      submitLockRef.current = false
       setResending(false)
     }
   }
 
   const handleRecoverSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    if (submitLockRef.current) return
+    submitLockRef.current = true
     setError("")
+    setFieldError(null)
     setInfoNotice("")
+    setPendingConfirmEmail("")
     setIsLoading(true)
     beginProcessing()
     try {
@@ -336,6 +370,7 @@ export default function LoginPage() {
       const detail = extractDetail(err, "Unable to send password reset email.")
       setError(detail)
     } finally {
+      submitLockRef.current = false
       endProcessing()
       setIsLoading(false)
     }
@@ -484,6 +519,7 @@ export default function LoginPage() {
                       onClick={() => {
                         setTab("signin")
                         setError("")
+                        setFieldError(null)
                       }}
                       className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
                         tab === "signin"
@@ -498,6 +534,7 @@ export default function LoginPage() {
                       onClick={() => {
                         setTab("signup")
                         setError("")
+                        setFieldError(null)
                       }}
                       className={`py-2 rounded-lg text-xs font-semibold transition-colors ${
                         tab === "signup"
@@ -614,6 +651,7 @@ export default function LoginPage() {
                         type="password"
                         placeholder="Enter your password"
                         autoComplete="current-password"
+                        aria-invalid={error ? true : undefined}
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
                         required
@@ -630,11 +668,26 @@ export default function LoginPage() {
                             type="button"
                             disabled={resending}
                             onClick={handleResendConfirmation}
-                            className="text-xs font-semibold underline underline-offset-4 hover:opacity-80 disabled:opacity-50"
+                            className="block text-xs font-semibold underline underline-offset-4 hover:opacity-80 disabled:opacity-50"
                           >
                             {resending ? "Sending..." : "Resend confirmation email"}
                           </button>
                         )}
+                        {!pendingConfirmEmail &&
+                          channel === "supabase" &&
+                          error.toLowerCase().includes("incorrect") && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRecoverEmail(identifier.includes("@") ? identifier : "")
+                                setTab("recover")
+                                setError("")
+                              }}
+                              className="block text-xs font-semibold underline underline-offset-4 hover:opacity-80"
+                            >
+                              Forgot password? Send a password reset link instead
+                            </button>
+                          )}
                       </div>
                     )}
                     <Button type="submit" className="w-full" isLoading={isLoading}>
@@ -675,8 +728,12 @@ export default function LoginPage() {
                       placeholder="Minimum 12 characters"
                       helperText="Include lowercase, uppercase, and a number."
                       autoComplete="new-password"
+                      aria-invalid={fieldError === "password" ? true : undefined}
                       value={signupPassword}
-                      onChange={(e) => setSignupPassword(e.target.value)}
+                      onChange={(e) => {
+                        setSignupPassword(e.target.value)
+                        if (fieldError === "password") setFieldError(null)
+                      }}
                       required
                     />
                     <Input
@@ -684,8 +741,12 @@ export default function LoginPage() {
                       type="password"
                       placeholder="Re-enter password"
                       autoComplete="new-password"
+                      aria-invalid={fieldError === "confirm" ? true : undefined}
                       value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      onChange={(e) => {
+                        setConfirmPassword(e.target.value)
+                        if (fieldError === "confirm") setFieldError(null)
+                      }}
                       required
                     />
                     {error && (
