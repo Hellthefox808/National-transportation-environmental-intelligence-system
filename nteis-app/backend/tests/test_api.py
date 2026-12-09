@@ -1057,6 +1057,60 @@ def test_auth_resend_recover_verify_and_update_password_flows(monkeypatch):
             data={"username": "localpw", "password": p2},
         )
         assert login_new.status_code == 200
+
+        # Refresh session via HttpOnly cookie & inspect personal audit logs
+        def _mock_post_refresh(url, headers=None, json=None, timeout=8.0):
+            if "grant_type=refresh_token" in url:
+                return _MockResp(
+                    200,
+                    {
+                        "access_token": supa_jwt,
+                        "refresh_token": "rot-refresh-tok-2",
+                        "expires_in": 3600,
+                    },
+                )
+            if "/token?grant_type=password" in url:
+                return _MockResp(
+                    429,
+                    {
+                        "error_code": "over_email_send_rate_limit",
+                        "msg": "email rate limit exceeded",
+                    },
+                )
+            return _MockResp(
+                400,
+                {
+                    "error_code": "email_not_confirmed",
+                    "error_description": "Email not confirmed",
+                },
+            )
+
+        monkeypatch.setattr(auth_mod.httpx, "post", _mock_post_refresh)
+        client.cookies.set("nteis_refresh", "seed-refresh-tok-1")
+        ref_resp = client.post("/api/v1/auth/refresh")
+        assert ref_resp.status_code == 200
+        assert ref_resp.json()["access_token"] == supa_jwt
+
+        my_logs = client.get(
+            "/api/v1/audit/my-logs",
+            headers={"Authorization": f"Bearer {supa_jwt}"},
+        )
+        assert my_logs.status_code == 200
+        assert any(row["action"] == "auth.token_refreshed" for row in my_logs.json())
+
+        rl_login = client.post(
+            "/api/v1/auth/supabase/login",
+            json={"email": "verified@example.edu", "password": p1},
+        )
+        assert rl_login.status_code == 429
+
+        out_resp = client.post(
+            "/api/v1/auth/logout",
+            headers={"Authorization": f"Bearer {supa_jwt}"},
+        )
+        assert out_resp.status_code == 200
+        assert out_resp.json()["logged_out"] is True
+        client.cookies.clear()
     finally:
         sec._jwks_cache.clear()
         auth_mod._auth_attempts.clear()
