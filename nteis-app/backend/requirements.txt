@@ -1,19 +1,19 @@
 # NTEIS Backend Python Dependencies
 # v0.1 Prototype - Synthetic Data Only
 
-fastapi==0.165.1
-uvicorn[standard]==0.55.0
+fastapi==0.168.3
+uvicorn[standard]==0.58.0
 pydantic==2.14.4
 pydantic-settings==2.16.4
 sqlalchemy==2.1.10
 alembic==1.20.1
-psycopg[binary]==3.3.9
+psycopg[binary]==3.3.10
 asyncpg==0.32.0
-pymongo==4.20.2
+pymongo==4.20.3
 dnspython==2.9.2
 PyJWT[crypto]==2.15.1
 bcrypt==5.1.0
-python-multipart==0.0.34
+python-multipart==0.0.37
 python-dateutil==2.9.0.post0
 pandas==2.3.2
 numpy==2.2.6
